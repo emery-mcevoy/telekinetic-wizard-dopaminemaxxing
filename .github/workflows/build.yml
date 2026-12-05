@@ -1,0 +1,130 @@
+name: Build Reels Gesture AI APK
+
+on:
+  push:
+    branches: [ "main", "master" ]
+  workflow_dispatch:
+
+jobs:
+  build-apk:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout Flat Repo
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+
+      - name: Setup Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Assemble Project Structure & Download MediaPipe Model
+        run: |
+          mkdir -p app/src/main/java/com/emery/reelsgesture
+          mkdir -p app/src/main/res/xml
+          mkdir -p app/src/main/res/values
+          mkdir -p app/src/main/assets
+
+          mv AndroidManifest.xml app/src/main/AndroidManifest.xml
+          mv GestureEngine.kt app/src/main/java/com/emery/reelsgesture/
+          mv ReelsAccessibilityService.kt app/src/main/java/com/emery/reelsgesture/
+          mv CameraGestureService.kt app/src/main/java/com/emery/reelsgesture/
+          mv BoneTelemetryView.kt app/src/main/java/com/emery/reelsgesture/
+          mv MainActivity.kt app/src/main/java/com/emery/reelsgesture/
+
+          curl -L --fail --retry 3 \
+            "https://storage.googleapis.com/mediapipe-models/gesture_recognizer/gesture_recognizer/float16/1/gesture_recognizer.task" \
+            -o app/src/main/assets/gesture_recognizer.task
+
+          printf '%s\n' \
+            'pluginManagement {' \
+            '    repositories { google(); mavenCentral(); gradlePluginPortal() }' \
+            '}' \
+            'dependencyResolutionManagement {' \
+            '    repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS)' \
+            '    repositories { google(); mavenCentral() }' \
+            '}' \
+            'rootProject.name = "ReelsGestureAI"' \
+            'include(":app")' > settings.gradle.kts
+
+          printf '%s\n' \
+            'android.useAndroidX=true' \
+            'org.gradle.jvmargs=-Xmx3072m -Dfile.encoding=UTF-8' \
+            'kotlin.code.style=official' > gradle.properties
+
+          printf '%s\n' \
+            'plugins {' \
+            '    id("com.android.application") version "8.5.2" apply false' \
+            '    id("org.jetbrains.kotlin.android") version "1.9.24" apply false' \
+            '}' > build.gradle.kts
+
+          printf '%s\n' \
+            'plugins {' \
+            '    id("com.android.application")' \
+            '    id("org.jetbrains.kotlin.android")' \
+            '}' \
+            'android {' \
+            '    namespace = "com.emery.reelsgesture"' \
+            '    compileSdk = 34' \
+            '    defaultConfig {' \
+            '        applicationId = "com.emery.reelsgesture"' \
+            '        minSdk = 26' \
+            '        targetSdk = 34' \
+            '        versionCode = 1' \
+            '        versionName = "1.0"' \
+            '    }' \
+            '    androidResources {' \
+            '        noCompress += "task"' \
+            '    }' \
+            '    compileOptions {' \
+            '        sourceCompatibility = JavaVersion.VERSION_17' \
+            '        targetCompatibility = JavaVersion.VERSION_17' \
+            '    }' \
+            '    kotlinOptions {' \
+            '        jvmTarget = "17"' \
+            '    }' \
+            '}' \
+            'dependencies {' \
+            '    implementation("androidx.core:core-ktx:1.13.1")' \
+            '    implementation("androidx.appcompat:appcompat:1.7.0")' \
+            '    implementation("androidx.lifecycle:lifecycle-service:2.8.4")' \
+            '    implementation("androidx.lifecycle:lifecycle-runtime-ktx:2.8.4")' \
+            '    implementation("androidx.camera:camera-core:1.3.4")' \
+            '    implementation("androidx.camera:camera-camera2:1.3.4")' \
+            '    implementation("androidx.camera:camera-lifecycle:1.3.4")' \
+            '    implementation("androidx.camera:camera-view:1.3.4")' \
+            '    implementation("com.google.mediapipe:tasks-vision:0.10.14")' \
+            '}' > app/build.gradle.kts
+
+          printf '%s\n' \
+            '<?xml version="1.0" encoding="utf-8"?>' \
+            '<accessibility-service xmlns:android="http://schemas.android.com/apk/res/android"' \
+            '    android:accessibilityEventTypes="typeWindowStateChanged|typeWindowContentChanged"' \
+            '    android:accessibilityFeedbackType="feedbackGeneric"' \
+            '    android:accessibilityFlags="flagReportViewIds|flagRetrieveInteractiveWindows"' \
+            '    android:canPerformGestures="true"' \
+            '    android:canRetrieveWindowContent="true"' \
+            '    android:notificationTimeout="30"' \
+            '    android:description="@string/a11y_desc" />' > app/src/main/res/xml/accessibility_service_config.xml
+
+          printf '%s\n' \
+            '<?xml version="1.0" encoding="utf-8"?>' \
+            '<resources>' \
+            '    <string name="app_name">Reels Gesture AI</string>' \
+            '    <string name="a11y_desc">Zero-UI low-latency MediaPipe hand gesture controller for Instagram Reels.</string>' \
+            '</resources>' > app/src/main/res/values/strings.xml
+
+      - name: Setup Gradle & Build Debug APK
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.7'
+          arguments: assembleDebug --stacktrace
+
+      - name: Upload APK Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ReelsGestureAI-debug-apk
+          path: app/build/outputs/apk/debug/app-debug.apk
