@@ -5,6 +5,7 @@ import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
+import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.graphics.Bitmap
@@ -28,6 +29,8 @@ import com.google.mediapipe.framework.image.MPImage
 import com.google.mediapipe.tasks.core.BaseOptions
 import com.google.mediapipe.tasks.core.Delegate
 import com.google.mediapipe.tasks.vision.core.RunningMode
+import com.google.mediapipe.tasks.vision.facelandmarker.FaceLandmarker
+import com.google.mediapipe.tasks.vision.facelandmarker.FaceLandmarkerResult
 import com.google.mediapipe.tasks.vision.gesturerecognizer.GestureRecognizer
 import com.google.mediapipe.tasks.vision.gesturerecognizer.GestureRecognizerResult
 import java.util.concurrent.ConcurrentHashMap
@@ -58,31 +61,64 @@ class CameraGestureService : Service(), LifecycleOwner {
     private var previewUseCase: Preview? = null
     private var analysisUseCase: ImageAnalysis? = null
 
-    private var recognizer: GestureRecognizer? = null
-    private var activeDelegateName = "GPU"
+    private var handRecognizer: GestureRecognizer? = null
+    private var faceLandmarker: FaceLandmarker? = null
+    private var handDelegateName = "GPU"
+    private var faceDelegateName = "GPU"
+
+    @Volatile var currentMode: ControlMode = ControlMode.HAND
+        private set
+
     private var lastSubmittedTs = 0L
     private val frameStartMap = ConcurrentHashMap<Long, Long>()
 
     @Volatile private var uiCallback: ((TelemetryFrame) -> Unit)? = null
     @Volatile private var surfaceProvider: Preview.SurfaceProvider? = null
 
-    private val gestureEngine = GestureEngine { action, _ ->
-        if (action != ReelsAction.NONE) {
-            ReelsAccessibilityService.instance?.executeAction(action)
+    private val handEngine = GestureEngine(
+        onPrewarmSaveCheck = { ReelsAccessibilityService.instance?.prefetchSaveSymbolState() },
+        onReelsAction = { action, _ ->
+            if (action != ReelsAction.NONE) {
+                ReelsAccessibilityService.instance?.executeAction(action)
+            }
         }
-    }
+    )
+
+    private val faceEngine = FaceGestureEngine(
+        getDoubleBlinkWindowMs = {
+            getSharedPreferences(ReelsAccessibilityService.PREFS, Context.MODE_PRIVATE)
+                .getInt(ReelsAccessibilityService.KEY_DBL_BLINK_MS, 230).toLong()
+        },
+        getLipBlockThreshold = {
+            getSharedPreferences(ReelsAccessibilityService.PREFS, Context.MODE_PRIVATE)
+                .getInt(ReelsAccessibilityService.KEY_LIP_BLOCK, 30) / 100f
+        },
+        isCommentsCurrentlyOpen = {
+            ReelsAccessibilityService.instance?.commentsOpenState ?: false
+        },
+        onPrewarmSaveCheck = { ReelsAccessibilityService.instance?.prefetchSaveSymbolState() },
+        onReelsAction = { action, _ ->
+            if (action != ReelsAction.NONE) {
+                ReelsAccessibilityService.instance?.executeAction(action)
+            }
+        }
+    )
 
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onCreate() {
         super.onCreate()
         activeInstance = this
+        val savedMode = getSharedPreferences(ReelsAccessibilityService.PREFS, Context.MODE_PRIVATE)
+            .getString(ReelsAccessibilityService.KEY_CONTROL_MODE, "HAND")
+        currentMode = if (savedMode == "FACE") ControlMode.FACE else ControlMode.HAND
+
         lifecycleRegistry.handleLifecycleEvent(Lifecycle.Event.ON_CREATE)
         lifecycleRegistry.handleLifecycleEvent(Lifecycle.Event.ON_START)
         lifecycleRegistry.handleLifecycleEvent(Lifecycle.Event.ON_RESUME)
 
         startForegroundWithCameraType()
-        cameraExecutor.execute { initMediaPipeRecognizer() }
+        cameraExecutor.execute { initActiveModel() }
         startCameraPipeline()
     }
 
@@ -104,11 +140,25 @@ class CameraGestureService : Service(), LifecycleOwner {
         lifecycleRegistry.handleLifecycleEvent(Lifecycle.Event.ON_DESTROY)
 
         cameraExecutor.execute {
-            recognizer?.close()
-            recognizer = null
+            handRecognizer?.close()
+            handRecognizer = null
+            faceLandmarker?.close()
+            faceLandmarker = null
         }
         cameraExecutor.shutdown()
         super.onDestroy()
+    }
+
+    fun setControlMode(mode: ControlMode) {
+        if (currentMode == mode) return
+        currentMode = mode
+        getSharedPreferences(ReelsAccessibilityService.PREFS, Context.MODE_PRIVATE)
+            .edit()
+            .putString(ReelsAccessibilityService.KEY_CONTROL_MODE, mode.name)
+            .apply()
+        faceEngine.resetState()
+        cameraExecutor.execute { initActiveModel() }
+        updateNotificationText()
     }
 
     fun attachForegroundUi(
@@ -135,18 +185,31 @@ class CameraGestureService : Service(), LifecycleOwner {
         }
     }
 
-    private fun initMediaPipeRecognizer() {
-        recognizer?.close()
-        recognizer = try {
-            activeDelegateName = "GPU"
-            buildRecognizer(Delegate.GPU)
-        } catch (_: Throwable) {
-            activeDelegateName = "CPU"
-            buildRecognizer(Delegate.CPU)
+    private fun initActiveModel() {
+        if (currentMode == ControlMode.HAND) {
+            if (handRecognizer == null) {
+                handRecognizer = try {
+                    handDelegateName = "GPU"
+                    buildHandRecognizer(Delegate.GPU)
+                } catch (_: Throwable) {
+                    handDelegateName = "CPU"
+                    buildHandRecognizer(Delegate.CPU)
+                }
+            }
+        } else {
+            if (faceLandmarker == null) {
+                faceLandmarker = try {
+                    faceDelegateName = "GPU"
+                    buildFaceLandmarker(Delegate.GPU)
+                } catch (_: Throwable) {
+                    faceDelegateName = "CPU"
+                    buildFaceLandmarker(Delegate.CPU)
+                }
+            }
         }
     }
 
-    private fun buildRecognizer(delegate: Delegate): GestureRecognizer {
+    private fun buildHandRecognizer(delegate: Delegate): GestureRecognizer {
         val base = BaseOptions.builder()
             .setModelAssetPath("gesture_recognizer.task")
             .setDelegate(delegate)
@@ -160,11 +223,33 @@ class CameraGestureService : Service(), LifecycleOwner {
             .setMinHandPresenceConfidence(0.45f)
             .setMinTrackingConfidence(0.45f)
             .setResultListener { result: GestureRecognizerResult, input: MPImage ->
-                onMediaPipeResult(result, input.width, input.height)
+                onHandResult(result, input.width, input.height)
             }
             .build()
 
         return GestureRecognizer.createFromOptions(this, options)
+    }
+
+    private fun buildFaceLandmarker(delegate: Delegate): FaceLandmarker {
+        val base = BaseOptions.builder()
+            .setModelAssetPath("face_landmarker.task")
+            .setDelegate(delegate)
+            .build()
+
+        val options = FaceLandmarker.FaceLandmarkerOptions.builder()
+            .setBaseOptions(base)
+            .setRunningMode(RunningMode.LIVE_STREAM)
+            .setNumFaces(3)
+            .setOutputFaceBlendshapes(true)
+            .setMinFaceDetectionConfidence(0.45f)
+            .setMinFacePresenceConfidence(0.45f)
+            .setMinTrackingConfidence(0.45f)
+            .setResultListener { result: FaceLandmarkerResult, input: MPImage ->
+                onFaceResult(result, input.width, input.height)
+            }
+            .build()
+
+        return FaceLandmarker.createFromOptions(this, options)
     }
 
     private fun startCameraPipeline() {
@@ -202,11 +287,17 @@ class CameraGestureService : Service(), LifecycleOwner {
     private val rotMatrix = Matrix()
 
     private fun analyzeFrame(imageProxy: ImageProxy) {
-        val rec = recognizer
-        if (rec == null) {
+        val mode = currentMode
+        val handRec = handRecognizer
+        val faceRec = faceLandmarker
+        if ((mode == ControlMode.HAND && handRec == null) ||
+            (mode == ControlMode.FACE && faceRec == null)
+        ) {
+            initActiveModel()
             imageProxy.close()
             return
         }
+
         try {
             val rawBitmap = imageProxy.toBitmap()
             val rot = imageProxy.imageInfo.rotationDegrees
@@ -224,29 +315,80 @@ class CameraGestureService : Service(), LifecycleOwner {
             frameStartMap[nowUptime] = SystemClock.elapsedRealtime()
             if (frameStartMap.size > 24) frameStartMap.clear()
 
-            rec.recognizeAsync(mpImage, nowUptime)
+            if (mode == ControlMode.HAND) {
+                handRec?.recognizeAsync(mpImage, nowUptime)
+            } else {
+                faceRec?.detectAsync(mpImage, nowUptime)
+            }
         } catch (_: Throwable) {
         } finally {
             imageProxy.close()
         }
     }
 
-    private fun onMediaPipeResult(result: GestureRecognizerResult, w: Int, h: Int) {
+    private fun onHandResult(result: GestureRecognizerResult, w: Int, h: Int) {
+        if (currentMode != ControlMode.HAND) return
         val nowElapsed = SystemClock.elapsedRealtime()
         val startElapsed = frameStartMap.remove(result.timestampMs()) ?: nowElapsed
         val infMs = max(1L, nowElapsed - startElapsed)
         val listener = uiCallback
 
-        val frame = gestureEngine.process(
+        val frame = handEngine.process(
             result = result,
             nowMs = nowElapsed,
             inferenceMs = infMs,
-            delegateName = activeDelegateName,
+            delegateName = handDelegateName,
             frameW = w,
             frameH = h,
             computeFullTelemetry = (listener != null)
         )
         listener?.invoke(frame)
+    }
+
+    private fun onFaceResult(result: FaceLandmarkerResult, w: Int, h: Int) {
+        if (currentMode != ControlMode.FACE) return
+        val nowElapsed = SystemClock.elapsedRealtime()
+        val startElapsed = frameStartMap.remove(result.timestampMs()) ?: nowElapsed
+        val infMs = max(1L, nowElapsed - startElapsed)
+        val listener = uiCallback
+
+        val frame = faceEngine.process(
+            result = result,
+            nowMs = nowElapsed,
+            inferenceMs = infMs,
+            delegateName = faceDelegateName,
+            frameW = w,
+            frameH = h,
+            computeFullTelemetry = (listener != null)
+        )
+        listener?.invoke(frame)
+    }
+
+    private fun buildNotification(): Notification {
+        val openIntent = PendingIntent.getActivity(
+            this, 0, Intent(this, MainActivity::class.java),
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+        )
+        val stopIntent = PendingIntent.getService(
+            this, 1, Intent(this, CameraGestureService::class.java).apply { action = ACTION_STOP },
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+        )
+
+        val modeLabel = if (currentMode == ControlMode.FACE) "Facial Controls" else "Hand Controls"
+        return NotificationCompat.Builder(this, CHANNEL_ID)
+            .setSmallIcon(android.R.drawable.ic_menu_camera)
+            .setContentTitle("Reels Gesture AI ($modeLabel)")
+            .setContentText("Zero-UI stealth tracking active for Instagram Reels")
+            .setOngoing(true)
+            .setSilent(true)
+            .setContentIntent(openIntent)
+            .addAction(android.R.drawable.ic_media_pause, "Stop", stopIntent)
+            .build()
+    }
+
+    private fun updateNotificationText() {
+        val nm = getSystemService(NotificationManager::class.java)
+        nm.notify(NOTIF_ID, buildNotification())
     }
 
     private fun startForegroundWithCameraType() {
@@ -258,25 +400,7 @@ class CameraGestureService : Service(), LifecycleOwner {
         ).apply { setShowBadge(false) }
         nm.createNotificationChannel(ch)
 
-        val openIntent = PendingIntent.getActivity(
-            this, 0, Intent(this, MainActivity::class.java),
-            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
-        )
-        val stopIntent = PendingIntent.getService(
-            this, 1, Intent(this, CameraGestureService::class.java).apply { action = ACTION_STOP },
-            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
-        )
-
-        val notif: Notification = NotificationCompat.Builder(this, CHANNEL_ID)
-            .setSmallIcon(android.R.drawable.ic_menu_camera)
-            .setContentTitle("Reels Gesture AI Active")
-            .setContentText("Zero-UI stealth tracking ready for Instagram Reels")
-            .setOngoing(true)
-            .setSilent(true)
-            .setContentIntent(openIntent)
-            .addAction(android.R.drawable.ic_media_pause, "Stop", stopIntent)
-            .build()
-
+        val notif = buildNotification()
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
             startForeground(NOTIF_ID, notif, ServiceInfo.FOREGROUND_SERVICE_TYPE_CAMERA)
         } else {

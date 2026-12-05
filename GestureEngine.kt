@@ -11,53 +11,10 @@ import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.sqrt
 
-enum class ReelsAction {
-    NONE,
-    SCROLL_OLD_UP,
-    SCROLL_NEW_DOWN,
-    LIKE_REEL,
-    TOGGLE_PLAY_PAUSE,
-    SAVE_AND_RETURN
-}
-
-data class Vec3(val x: Float, val y: Float, val z: Float)
-
-data class HandTelemetry(
-    val handedness: String,
-    val handednessScore: Float,
-    val handIndex: Int,
-    val categoryName: String,
-    val categoryScore: Float,
-    val normLandmarks: List<Vec3>,
-    val worldLandmarks: List<Vec3>,
-    val bboxW: Float,
-    val bboxH: Float,
-    val pinch2D: Float,
-    val pinch3DCm: Float,
-    val isPinching: Boolean,
-    val palmRollDeg: Float,
-    val spreadCm: Float,
-    val fingerExtended: BooleanArray
-)
-
-data class GestureAlert(
-    val label: String,
-    val hand: String,
-    val action: ReelsAction,
-    val count: Int,
-    val timestampMs: Long
-)
-
-data class TelemetryFrame(
-    val hands: List<HandTelemetry>,
-    val inferenceMs: Long,
-    val delegateName: String,
-    val frameWidth: Int,
-    val frameHeight: Int,
-    val activeAlert: GestureAlert?
-)
-
-class GestureEngine(private val onReelsAction: (ReelsAction, GestureAlert) -> Unit) {
+class GestureEngine(
+    private val onPrewarmSaveCheck: () -> Unit,
+    private val onReelsAction: (ReelsAction, GestureAlert) -> Unit
+) {
 
     private data class Sample(
         val t: Long,
@@ -67,9 +24,6 @@ class GestureEngine(private val onReelsAction: (ReelsAction, GestureAlert) -> Un
         val otherCurledCount: Int,
         val palmOpenFacing: Boolean,
         val avgTipRatio: Float,
-        val thumbRelNormY: Float,
-        val thumbRelWorldY: Float,
-        val thumbBehind: Boolean,
         val fourCurled: Boolean
     )
 
@@ -83,10 +37,7 @@ class GestureEngine(private val onReelsAction: (ReelsAction, GestureAlert) -> Un
         var palmArmedAt = 0L
         var armedPeakRatio = 0f
         var fistCooldownUntil = 0L
-
-        var thumbBehindUpLockUntil = 0L
-        var thumbBehindDownLockUntil = 0L
-        var thumbBehindCooldownUntil = 0L
+        var lastSavePrewarmAt = 0L
 
         var thumbUpLatched = false
         var lastThumbUpSeen = 0L
@@ -182,17 +133,6 @@ class GestureEngine(private val onReelsAction: (ReelsAction, GestureAlert) -> Un
             val palmOpenFacing = gestName == "Open_Palm" ||
                 (openFourCount >= 4 && avgTipRatio > 1.48f && knuckleSpread > 0.38f)
 
-            val knuckleY = (idxMcp.y() + midMcp.y()) * 0.5f
-            val thumbRelNormY = (lms[4].y() - knuckleY) / palmLen
-            val thumbRelWorldY = if (wlms != null) {
-                val wKnuckleY = (wlms[5].y() + wlms[9].y()) * 0.5f
-                wlms[4].y() - wKnuckleY
-            } else {
-                thumbRelNormY * 0.08f
-            }
-            val fingerFrontZ = min(lms[6].z(), lms[10].z())
-            val thumbBehind = lms[4].z() >= (fingerFrontZ - 0.045f)
-
             val track = tracks.getOrPut(handLabel) { HandTrack() }
             if (track.samples.isNotEmpty() && nowMs - track.samples.last().t > 380L) {
                 track.samples.clear()
@@ -205,9 +145,6 @@ class GestureEngine(private val onReelsAction: (ReelsAction, GestureAlert) -> Un
                 otherCurledCount = otherCurledCount,
                 palmOpenFacing = palmOpenFacing,
                 avgTipRatio = avgTipRatio,
-                thumbRelNormY = thumbRelNormY,
-                thumbRelWorldY = thumbRelWorldY,
-                thumbBehind = thumbBehind,
                 fourCurled = fourCurled
             )
             track.samples.addLast(sample)
@@ -271,7 +208,9 @@ class GestureEngine(private val onReelsAction: (ReelsAction, GestureAlert) -> Un
 
         val alert = latestAlert?.takeIf { nowMs - it.timestampMs <= 1250L }
         return TelemetryFrame(
+            mode = ControlMode.HAND,
             hands = telemetries,
+            face = null,
             inferenceMs = inferenceMs,
             delegateName = delegateName,
             frameWidth = frameW,
@@ -315,6 +254,7 @@ class GestureEngine(private val onReelsAction: (ReelsAction, GestureAlert) -> Un
             val idxRecentlyExtended = cur.idxExt || track.samples.any { now - it.t <= 130L && it.idxExt }
             val pointerPoseValid = idxRecentlyExtended && cur.otherCurledCount >= 2
 
+            // 1. POINTER FLICK DOWN -> Scroll 1 Reel UP (older reel)
             if (pointerPoseValid &&
                 !track.flickDownLatched &&
                 now >= track.blockDownUntil &&
@@ -328,6 +268,7 @@ class GestureEngine(private val onReelsAction: (ReelsAction, GestureAlert) -> Un
                 return
             }
 
+            // 2. POINTER FLICK UP -> Scroll 1 Reel DOWN (newer reel)
             if (pointerPoseValid &&
                 !track.flickUpLatched &&
                 now >= track.blockUpUntil &&
@@ -342,7 +283,12 @@ class GestureEngine(private val onReelsAction: (ReelsAction, GestureAlert) -> Un
             }
         }
 
+        // 3. PALM TO FIST (Mid-curl velocity trigger -> Save/Unsave)
         if (cur.palmOpenFacing) {
+            if (now - track.lastSavePrewarmAt > 900L) {
+                track.lastSavePrewarmAt = now
+                onPrewarmSaveCheck()
+            }
             track.palmArmedAt = now
             track.armedPeakRatio = max(track.armedPeakRatio, cur.avgTipRatio)
         }
@@ -362,7 +308,7 @@ class GestureEngine(private val onReelsAction: (ReelsAction, GestureAlert) -> Un
                 track.palmArmedAt = 0L
                 track.armedPeakRatio = 0f
                 track.fistCooldownUntil = now + 620L
-                emit("PALM TO FIST · SAVE REEL", hand, ReelsAction.SAVE_AND_RETURN, now)
+                emit("PALM TO FIST · SAVE / UNSAVE", hand, ReelsAction.SAVE_AND_RETURN, now)
                 return
             }
         } else if (track.palmArmedAt > 0L && now - track.palmArmedAt > 600L) {
@@ -370,6 +316,7 @@ class GestureEngine(private val onReelsAction: (ReelsAction, GestureAlert) -> Un
             track.armedPeakRatio = 0f
         }
 
+        // 4. Default Pack: Thumb_Up -> Like
         if (gestName == "Thumb_Up" && gestScore >= 0.58f && palmSpeedNorm < 2.6f) {
             track.lastThumbUpSeen = now
             if (!track.thumbUpLatched && now >= track.likeCooldownUntil) {
@@ -382,6 +329,7 @@ class GestureEngine(private val onReelsAction: (ReelsAction, GestureAlert) -> Un
             track.thumbUpLatched = false
         }
 
+        // 5. Default Pack: Victory -> Pause / Unpause
         if (gestName == "Victory" && gestScore >= 0.58f && palmSpeedNorm < 2.6f) {
             track.lastVictorySeen = now
             if (!track.victoryLatched && now >= track.playPauseCooldownUntil) {
@@ -392,25 +340,6 @@ class GestureEngine(private val onReelsAction: (ReelsAction, GestureAlert) -> Un
             }
         } else if (track.victoryLatched && now - track.lastVictorySeen > 220L) {
             track.victoryLatched = false
-        }
-
-        val steadyCurled = cur.fourCurled && cur.thumbBehind &&
-            track.samples.count { now - it.t <= 220L && it.fourCurled } >= 3
-        if (steadyCurled && now >= track.thumbBehindCooldownUntil) {
-            val refThumb = track.samples.firstOrNull { now - it.t in 90L..340L && it.fourCurled }
-            if (refThumb != null) {
-                val dNormY = cur.thumbRelNormY - refThumb.thumbRelNormY
-                val dWorldY = cur.thumbRelWorldY - refThumb.thumbRelWorldY
-                if (now >= track.thumbBehindUpLockUntil && (dNormY < -0.22f || dWorldY < -0.017f)) {
-                    track.thumbBehindCooldownUntil = now + 380L
-                    track.thumbBehindDownLockUntil = now + 650L
-                    emit("THUMB UP (BEHIND FINGERS)", hand, ReelsAction.NONE, now)
-                } else if (now >= track.thumbBehindDownLockUntil && (dNormY > 0.22f || dWorldY > 0.017f)) {
-                    track.thumbBehindCooldownUntil = now + 380L
-                    track.thumbBehindUpLockUntil = now + 650L
-                    emit("THUMB DOWN (BEHIND FINGERS)", hand, ReelsAction.NONE, now)
-                }
-            }
         }
     }
 

@@ -15,7 +15,9 @@ import android.view.Gravity
 import android.view.View
 import android.widget.Button
 import android.widget.FrameLayout
+import android.widget.HorizontalScrollView
 import android.widget.LinearLayout
+import android.widget.ScrollView
 import android.widget.SeekBar
 import android.widget.TextView
 import androidx.appcompat.app.AppCompatActivity
@@ -28,9 +30,10 @@ class MainActivity : AppCompatActivity() {
     private lateinit var previewView: PreviewView
     private lateinit var overlayView: BoneTelemetryView
     private lateinit var btnEngine: Button
+    private lateinit var btnControlMode: Button
     private lateinit var btnA11y: Button
     private lateinit var statusChip: TextView
-    private lateinit var tuneDrawer: LinearLayout
+    private lateinit var tuneDrawer: ScrollView
 
     private val uiHandler = Handler(Looper.getMainLooper())
     private var uiAttached = false
@@ -43,7 +46,11 @@ class MainActivity : AppCompatActivity() {
                 svc.attachForegroundUi(previewView.surfaceProvider) { frame ->
                     overlayView.updateFrame(frame)
                     runOnUiThread {
-                        statusChip.text = "HANDS: ${frame.hands.size}/4 · ${frame.inferenceMs}ms"
+                        statusChip.text = if (frame.mode == ControlMode.HAND) {
+                            "HANDS:${frame.hands.size} · ${frame.inferenceMs}ms"
+                        } else {
+                            "FACES:${frame.face?.faceCount ?: 0} · ${frame.inferenceMs}ms"
+                        }
                     }
                 }
                 refreshButtons()
@@ -67,14 +74,19 @@ class MainActivity : AppCompatActivity() {
         root.addView(previewView, FrameLayout.LayoutParams(-1, -1))
         root.addView(overlayView, FrameLayout.LayoutParams(-1, -1))
 
+        val topScroll = HorizontalScrollView(this).apply {
+            isHorizontalScrollBarEnabled = false
+            background = pillBg(Color.argb(205, 15, 23, 42))
+        }
+
         val topBar = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
             setPadding((10 * dp).toInt(), (10 * dp).toInt(), (10 * dp).toInt(), (8 * dp).toInt())
-            background = pillBg(Color.argb(200, 15, 23, 42))
         }
 
         btnEngine = makeSmallButton("START") { toggleEngine() }
+        btnControlMode = makeSmallButton("MODE: HAND") { toggleControlMode() }
         btnA11y = makeSmallButton("A11Y") {
             startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
         }
@@ -82,7 +94,7 @@ class MainActivity : AppCompatActivity() {
             overlayView.showJointIds = !overlayView.showJointIds
             (btn as Button).text = if (overlayView.showJointIds) "IDs:ON" else "IDs:OFF"
         }
-        val btnMode = makeSmallButton("FULL") { btn ->
+        val btnHudSize = makeSmallButton("FULL") { btn ->
             overlayView.compactTelemetry = !overlayView.compactTelemetry
             (btn as Button).text = if (overlayView.compactTelemetry) "COMPACT" else "FULL"
         }
@@ -94,27 +106,30 @@ class MainActivity : AppCompatActivity() {
             text = "IDLE"
             textSize = 10.5f
             setTextColor(Color.rgb(148, 163, 184))
-            setPadding((8 * dp).toInt(), 0, (4 * dp).toInt(), 0)
+            setPadding((6 * dp).toInt(), 0, (6 * dp).toInt(), 0)
         }
 
         topBar.addView(btnEngine)
+        topBar.addView(btnControlMode)
         topBar.addView(btnA11y)
         topBar.addView(btnIds)
-        topBar.addView(btnMode)
+        topBar.addView(btnHudSize)
         topBar.addView(btnTune)
         topBar.addView(statusChip)
+        topScroll.addView(topBar)
 
-        root.addView(topBar, FrameLayout.LayoutParams(-1, -2, Gravity.TOP))
+        root.addView(topScroll, FrameLayout.LayoutParams(-1, -2, Gravity.TOP))
 
         tuneDrawer = buildTuneDrawer(dp)
         root.addView(
             tuneDrawer,
-            FrameLayout.LayoutParams((300 * dp).toInt(), -2, Gravity.BOTTOM or Gravity.END).apply {
+            FrameLayout.LayoutParams((315 * dp).toInt(), (320 * dp).toInt(), Gravity.BOTTOM or Gravity.END).apply {
                 setMargins((12 * dp).toInt(), 0, (12 * dp).toInt(), (16 * dp).toInt())
             }
         )
 
         setContentView(root)
+        refreshButtons()
         ensurePermissionsAndStart()
     }
 
@@ -137,6 +152,24 @@ class MainActivity : AppCompatActivity() {
         super.onStop()
     }
 
+    private fun getSavedControlMode(): ControlMode {
+        val svcMode = CameraGestureService.activeInstance?.currentMode
+        if (svcMode != null) return svcMode
+        val raw = getSharedPreferences(ReelsAccessibilityService.PREFS, Context.MODE_PRIVATE)
+            .getString(ReelsAccessibilityService.KEY_CONTROL_MODE, "HAND")
+        return if (raw == "FACE") ControlMode.FACE else ControlMode.HAND
+    }
+
+    private fun toggleControlMode() {
+        val next = if (getSavedControlMode() == ControlMode.HAND) ControlMode.FACE else ControlMode.HAND
+        getSharedPreferences(ReelsAccessibilityService.PREFS, Context.MODE_PRIVATE)
+            .edit()
+            .putString(ReelsAccessibilityService.KEY_CONTROL_MODE, next.name)
+            .apply()
+        CameraGestureService.activeInstance?.setControlMode(next)
+        refreshButtons()
+    }
+
     private fun tryAttachPreview() {
         val svc = CameraGestureService.activeInstance
         if (svc != null && !uiAttached) {
@@ -144,7 +177,11 @@ class MainActivity : AppCompatActivity() {
             svc.attachForegroundUi(previewView.surfaceProvider) { frame ->
                 overlayView.updateFrame(frame)
                 runOnUiThread {
-                    statusChip.text = "HANDS: ${frame.hands.size}/4 · ${frame.inferenceMs}ms"
+                    statusChip.text = if (frame.mode == ControlMode.HAND) {
+                        "HANDS:${frame.hands.size} · ${frame.inferenceMs}ms"
+                    } else {
+                        "FACES:${frame.face?.faceCount ?: 0} · ${frame.inferenceMs}ms"
+                    }
                 }
             }
         } else {
@@ -203,19 +240,27 @@ class MainActivity : AppCompatActivity() {
         btnEngine.text = if (running) "STOP" else "START"
         btnEngine.background = pillBg(if (running) Color.rgb(220, 38, 38) else Color.rgb(16, 185, 129))
 
+        val mode = getSavedControlMode()
+        btnControlMode.text = if (mode == ControlMode.FACE) "MODE: FACE" else "MODE: HAND"
+        btnControlMode.background = pillBg(
+            if (mode == ControlMode.FACE) Color.rgb(124, 58, 237) else Color.rgb(14, 116, 144)
+        )
+
         val a11yReady = ReelsAccessibilityService.instance != null
         btnA11y.text = if (a11yReady) "A11Y:ON" else "ENABLE A11Y"
         btnA11y.background = pillBg(if (a11yReady) Color.rgb(37, 99, 235) else Color.rgb(217, 119, 6))
     }
 
-    private fun buildTuneDrawer(dp: Float): LinearLayout {
+    private fun buildTuneDrawer(dp: Float): ScrollView {
         val prefs = getSharedPreferences(ReelsAccessibilityService.PREFS, Context.MODE_PRIVATE)
+        val scroll = ScrollView(this).apply {
+            visibility = View.GONE
+            background = pillBg(Color.argb(238, 15, 23, 42))
+        }
         val box = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            visibility = View.GONE
             val p = (12 * dp).toInt()
             setPadding(p, p, p, p)
-            background = pillBg(Color.argb(235, 15, 23, 42))
         }
 
         fun addSlider(title: String, minVal: Int, maxVal: Int, curVal: Int, onChange: (Int) -> Unit) {
@@ -226,7 +271,7 @@ class MainActivity : AppCompatActivity() {
             }
             val sb = SeekBar(this).apply {
                 max = maxVal - minVal
-                progress = curVal - minVal
+                progress = (curVal - minVal).coerceIn(0, maxVal - minVal)
                 setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
                     override fun onProgressChanged(s: SeekBar?, v: Int, fromUser: Boolean) {
                         val actual = minVal + v
@@ -241,10 +286,19 @@ class MainActivity : AppCompatActivity() {
             box.addView(sb)
         }
 
-        addSlider("Like Button Y%", 35, 65, prefs.getFloat(ReelsAccessibilityService.KEY_LIKE_Y, 46.5f).toInt()) {
+        addSlider("Double-Blink Window (ms)", 150, 360, prefs.getInt(ReelsAccessibilityService.KEY_DBL_BLINK_MS, 230)) {
+            prefs.edit().putInt(ReelsAccessibilityService.KEY_DBL_BLINK_MS, it).apply()
+        }
+        addSlider("Lips-Up Blink Block %", 18, 55, prefs.getInt(ReelsAccessibilityService.KEY_LIP_BLOCK, 30)) {
+            prefs.edit().putInt(ReelsAccessibilityService.KEY_LIP_BLOCK, it).apply()
+        }
+        addSlider("Like Button Y%", 35, 65, prefs.getFloat(ReelsAccessibilityService.KEY_LIKE_Y, 45.8f).toInt()) {
             prefs.edit().putFloat(ReelsAccessibilityService.KEY_LIKE_Y, it.toFloat()).apply()
         }
-        addSlider("Save Button Y%", 65, 88, prefs.getFloat(ReelsAccessibilityService.KEY_SAVE_Y, 78.0f).toInt()) {
+        addSlider("Comment Button Y%", 45, 70, prefs.getFloat(ReelsAccessibilityService.KEY_COMMENT_Y, 54.2f).toInt()) {
+            prefs.edit().putFloat(ReelsAccessibilityService.KEY_COMMENT_Y, it.toFloat()).apply()
+        }
+        addSlider("Save Button Y%", 65, 88, prefs.getFloat(ReelsAccessibilityService.KEY_SAVE_Y, 79.2f).toInt()) {
             prefs.edit().putFloat(ReelsAccessibilityService.KEY_SAVE_Y, it.toFloat()).apply()
         }
         addSlider("Save->Return Delay (ms)", 140, 360, prefs.getInt(ReelsAccessibilityService.KEY_RETURN_DELAY, 210)) {
@@ -259,7 +313,8 @@ class MainActivity : AppCompatActivity() {
             (btn as Button).text = if (next) "TARGET: INSTAGRAM ONLY" else "TARGET: ANY APP"
         }
         box.addView(igOnlyBtn)
-        return box
+        scroll.addView(box)
+        return scroll
     }
 
     private fun makeSmallButton(label: String, onClick: (View) -> Unit): Button {

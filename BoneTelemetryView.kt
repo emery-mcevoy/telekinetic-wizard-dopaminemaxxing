@@ -4,6 +4,7 @@ import android.content.Context
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
+import android.graphics.Path
 import android.graphics.RectF
 import android.graphics.Typeface
 import android.os.SystemClock
@@ -13,7 +14,7 @@ import kotlin.math.max
 class BoneTelemetryView(context: Context) : View(context) {
 
     companion object {
-        private val CONNECTIONS = arrayOf(
+        private val HAND_CONNECTIONS = arrayOf(
             0 to 1, 1 to 2, 2 to 3, 3 to 4,
             0 to 5, 5 to 6, 6 to 7, 7 to 8,
             5 to 9, 9 to 10, 10 to 11, 11 to 12,
@@ -38,9 +39,10 @@ class BoneTelemetryView(context: Context) : View(context) {
     private val bonePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
         strokeCap = Paint.Cap.ROUND
+        strokeJoin = Paint.Join.ROUND
     }
     private val jointPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
-    private val panelPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.argb(214, 11, 17, 30) }
+    private val panelPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.argb(216, 11, 17, 30) }
     private val borderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
         strokeWidth = 1.2f * dp
@@ -52,6 +54,7 @@ class BoneTelemetryView(context: Context) : View(context) {
     }
     private val toastBgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.argb(238, 12, 24, 44) }
     private val rect = RectF()
+    private val facePath = Path()
 
     fun updateFrame(frame: TelemetryFrame) {
         currentFrame = frame
@@ -76,19 +79,48 @@ class BoneTelemetryView(context: Context) : View(context) {
         fun mapX(nx: Float) = offsetX + (1f - nx) * scaledW
         fun mapY(ny: Float) = offsetY + ny * scaledH
 
+        if (frame.mode == ControlMode.HAND) {
+            drawHandSkeletons(canvas, frame, ::mapX, ::mapY)
+            if (frame.hands.size == 1) {
+                drawSingleHandTelemetry(canvas, frame.hands[0], frame)
+            }
+        } else {
+            frame.face?.let { faceTelem ->
+                drawFaceMeshes(canvas, faceTelem, ::mapX, ::mapY)
+                if (faceTelem.faceCount >= 1) {
+                    drawFaceTelemetry(canvas, faceTelem, frame)
+                }
+            }
+        }
+
+        frame.activeAlert?.let { alert ->
+            val age = SystemClock.elapsedRealtime() - alert.timestampMs
+            if (age in 0L..1250L) {
+                drawAlertToast(canvas, vw, alert, 1f - (age / 1250f))
+                postInvalidateDelayed(30L)
+            }
+        }
+    }
+
+    private fun drawHandSkeletons(
+        canvas: Canvas,
+        frame: TelemetryFrame,
+        mapX: (Float) -> Float,
+        mapY: (Float) -> Float
+    ) {
         frame.hands.forEachIndexed { idx, hand ->
             val primaryColor = if (idx == 0) Color.rgb(56, 189, 248) else Color.rgb(52, 211, 153)
             val lms = hand.normLandmarks
 
             bonePaint.color = Color.argb(90, Color.red(primaryColor), Color.green(primaryColor), Color.blue(primaryColor))
             bonePaint.strokeWidth = 7f * dp
-            for ((a, b) in CONNECTIONS) {
+            for ((a, b) in HAND_CONNECTIONS) {
                 canvas.drawLine(mapX(lms[a].x), mapY(lms[a].y), mapX(lms[b].x), mapY(lms[b].y), bonePaint)
             }
 
             bonePaint.color = primaryColor
             bonePaint.strokeWidth = 2.6f * dp
-            for ((a, b) in CONNECTIONS) {
+            for ((a, b) in HAND_CONNECTIONS) {
                 canvas.drawLine(mapX(lms[a].x), mapY(lms[a].y), mapX(lms[b].x), mapY(lms[b].y), bonePaint)
             }
 
@@ -106,18 +138,127 @@ class BoneTelemetryView(context: Context) : View(context) {
                 }
             }
         }
+    }
 
-        if (frame.hands.size == 1) {
-            drawSingleHandTelemetry(canvas, frame.hands[0], frame)
-        }
+    private fun drawFaceMeshes(
+        canvas: Canvas,
+        face: FaceTelemetry,
+        mapX: (Float) -> Float,
+        mapY: (Float) -> Float
+    ) {
+        for (mesh in face.meshes) {
+            val pts = mesh.keyPoints
+            if (pts.size < 60) continue
 
-        frame.activeAlert?.let { alert ->
-            val age = SystemClock.elapsedRealtime() - alert.timestampMs
-            if (age in 0L..1250L) {
-                drawAlertToast(canvas, vw, alert, 1f - (age / 1250f))
-                postInvalidateDelayed(30L)
+            val color = if (mesh.isPilot) {
+                if (face.blinkBlocked) Color.rgb(251, 191, 36) else Color.rgb(56, 189, 248)
+            } else {
+                Color.argb(110, 148, 163, 184)
+            }
+
+            // Connect face oval (indices 0..35 in KEY_MESH_INDICES)
+            facePath.reset()
+            for (i in 0..35) {
+                val x = mapX(pts[i].x)
+                val y = mapY(pts[i].y)
+                if (i == 0) facePath.moveTo(x, y) else facePath.lineTo(x, y)
+            }
+            facePath.close()
+            bonePaint.color = color
+            bonePaint.strokeWidth = (if (mesh.isPilot) 2.2f else 1.2f) * dp
+            canvas.drawPath(facePath, bonePaint)
+
+            // Draw key eye, brow, nose & lip points
+            for (i in 36 until pts.size) {
+                val px = mapX(pts[i].x)
+                val py = mapY(pts[i].y)
+                jointPaint.color = if (i >= 62 && face.blinkBlocked) {
+                    Color.rgb(251, 191, 36)
+                } else if (mesh.isPilot) {
+                    Color.rgb(52, 211, 153)
+                } else {
+                    Color.argb(120, 203, 213, 225)
+                }
+                canvas.drawCircle(px, py, (if (mesh.isPilot) 2.8f else 1.8f) * dp, jointPaint)
+            }
+
+            if (mesh.isPilot) {
+                val topPt = pts[0]
+                textPaint.textSize = 10.5f * dp
+                textPaint.color = if (face.blinkBlocked) Color.rgb(251, 191, 36) else Color.rgb(52, 211, 153)
+                val tag = if (face.blinkBlocked) "PILOT FACE [BLINKS BLOCKED]" else "PILOT FACE"
+                canvas.drawText(tag, mapX(topPt.x) - 55f * dp, mapY(topPt.y) - 10f * dp, textPaint)
             }
         }
+    }
+
+    private fun drawFaceTelemetry(canvas: Canvas, f: FaceTelemetry, frame: TelemetryFrame) {
+        val left = 10f * dp
+        val top = 62f * dp
+        val boxW = minOf(width - 20f * dp, 345f * dp)
+        val boxH = if (compactTelemetry) 142f * dp else 238f * dp
+
+        rect.set(left, top, left + boxW, top + boxH)
+        canvas.drawRoundRect(rect, 12f * dp, 12f * dp, panelPaint)
+        canvas.drawRoundRect(rect, 12f * dp, 12f * dp, borderPaint)
+
+        var y = top + 18f * dp
+        val x = left + 11f * dp
+
+        textPaint.textSize = 11f * dp
+        textPaint.color = Color.rgb(56, 189, 248)
+        canvas.drawText(
+            "FACIAL CONTROLS HUD  [${frame.delegateName} ${frame.inferenceMs}ms]",
+            x, y, textPaint
+        )
+
+        y += 18f * dp
+        textPaint.textSize = 11f * dp
+        if (f.blinkBlocked) {
+            textPaint.color = Color.rgb(251, 191, 36)
+            canvas.drawText("BLINK GUARD: BLOCKED (LIPS UP %.2f)".format(f.lipsUpScore), x, y, textPaint)
+        } else {
+            textPaint.color = Color.rgb(74, 222, 128)
+            canvas.drawText("BLINK GUARD: READY   (LIPS UP %.2f)".format(f.lipsUpScore), x, y, textPaint)
+        }
+
+        y += 17f * dp
+        textPaint.textSize = 10f * dp
+        textPaint.color = Color.rgb(226, 232, 240)
+        canvas.drawText(
+            "BLINK L/R: %.2f / %.2f   BROW LIFT: %.2f".format(f.blinkLeft, f.blinkRight, f.browLift),
+            x, y, textPaint
+        )
+
+        y += 16f * dp
+        val gazeState = if (f.lookLeftArmed) "ARMED (LOOK RIGHT->SAVE)" else "%+.2f".format(f.gazeX)
+        textPaint.color = if (f.lookLeftArmed) Color.rgb(250, 204, 21) else Color.rgb(226, 232, 240)
+        canvas.drawText("EYE GAZE X: $gazeState", x, y, textPaint)
+
+        y += 16f * dp
+        textPaint.color = Color.rgb(226, 232, 240)
+        canvas.drawText(
+            "HEAD YAW: %+.2f   PITCH (NOD): %+.2f".format(f.headYaw, f.headPitch),
+            x, y, textPaint
+        )
+
+        if (compactTelemetry) return
+
+        y += 18f * dp
+        textPaint.color = if (f.commentsOpen) Color.rgb(56, 189, 248) else Color.rgb(148, 163, 184)
+        canvas.drawText(
+            "COMMENTS MODE: ${if (f.commentsOpen) "OPEN (BLINKS = 25%)" else "CLOSED (BLINKS = REELS)"}",
+            x, y, textPaint
+        )
+
+        y += 18f * dp
+        textPaint.textSize = 9f * dp
+        textPaint.color = Color.rgb(148, 163, 184)
+        canvas.drawText("1x Blink: Down | 2x Blink: Up | Lips Up: Block", x, y, textPaint)
+        y += 13f * dp
+        canvas.drawText("Look L->R: Save/Unsave | Brow Lift: 2x Speed", x, y, textPaint)
+        y += 13f * dp
+        canvas.drawText("Nod: Like | Head Shake L&R: Open/Close Comments", x, y, textPaint)
     }
 
     private fun drawSingleHandTelemetry(canvas: Canvas, h: HandTelemetry, frame: TelemetryFrame) {
@@ -205,7 +346,7 @@ class BoneTelemetryView(context: Context) : View(context) {
     }
 
     private fun drawAlertToast(canvas: Canvas, vw: Float, alert: GestureAlert, lifeRatio: Float) {
-        val tw = minOf(vw - 24f * dp, 340f * dp)
+        val tw = minOf(vw - 24f * dp, 350f * dp)
         val left = (vw - tw) * 0.5f
         val top = height - 122f * dp
         rect.set(left, top, left + tw, top + 54f * dp)
@@ -214,9 +355,9 @@ class BoneTelemetryView(context: Context) : View(context) {
         canvas.drawRoundRect(rect, 14f * dp, 14f * dp, borderPaint)
         borderPaint.color = Color.argb(95, 56, 189, 248)
 
-        textPaint.textSize = 12f * dp
+        textPaint.textSize = 11.5f * dp
         textPaint.color = Color.rgb(250, 204, 21)
-        canvas.drawText("#${alert.count} [${alert.hand}] ${alert.label}", left + 12f * dp, top + 24f * dp, textPaint)
+        canvas.drawText("#${alert.count} [${alert.sourceTag}] ${alert.label}", left + 12f * dp, top + 24f * dp, textPaint)
 
         rect.set(left + 12f * dp, top + 36f * dp, left + 12f * dp + (tw - 24f * dp) * lifeRatio, top + 41f * dp)
         jointPaint.color = Color.rgb(56, 189, 248)
