@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Reels Gesture AI</string>
+    <string name="a11y_desc">Zero-UI low-latency MediaPipe hand gesture controller for Instagram Reels.</string>
+</resources>

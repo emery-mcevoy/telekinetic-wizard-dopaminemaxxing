@@ -65,7 +65,6 @@ class BoneTelemetryView(context: Context) : View(context) {
         val vh = height.toFloat()
         if (vw <= 0f || vh <= 0f) return
 
-        // Match PreviewView FILL_CENTER scaling and mirror X (1 - x)
         val srcW = max(1, frame.frameWidth).toFloat()
         val srcH = max(1, frame.frameHeight).toFloat()
         val scale = max(vw / srcW, vh / srcH)
@@ -77,7 +76,6 @@ class BoneTelemetryView(context: Context) : View(context) {
         fun mapX(nx: Float) = offsetX + (1f - nx) * scaledW
         fun mapY(ny: Float) = offsetY + ny * scaledH
 
-        // 1. Cast bones & joints onto ALL visible hands
         frame.hands.forEachIndexed { idx, hand ->
             val primaryColor = if (idx == 0) Color.rgb(56, 189, 248) else Color.rgb(52, 211, 153)
             val lms = hand.normLandmarks
@@ -109,12 +107,10 @@ class BoneTelemetryView(context: Context) : View(context) {
             }
         }
 
-        // 2. Single-Hand Top-Left Telemetry Readout (STRICTLY when hands.size == 1)
         if (frame.hands.size == 1) {
             drawSingleHandTelemetry(canvas, frame.hands[0], frame)
         }
 
-        // 3. Momentary Gesture Recognition Alert Banner
         frame.activeAlert?.let { alert ->
             val age = SystemClock.elapsedRealtime() - alert.timestampMs
             if (age in 0L..1250L) {
@@ -164,7 +160,7 @@ class BoneTelemetryView(context: Context) : View(context) {
         y += 15f * dp
         val pinchTag = if (h.isPinching) "PINCHING" else "NO PINCH"
         canvas.drawText(
-            "PINCH: %.3f / %.1fcm [%s]  ROLL: %.1f°  SPREAD: %.1fcm".format(
+            "PINCH: %.3f / %.1fcm [%s]  ROLL: %.1f deg  SPREAD: %.1fcm".format(
                 h.pinch2D, h.pinch3DCm, pinchTag, h.palmRollDeg, h.spreadCm
             ),
             x, y, textPaint

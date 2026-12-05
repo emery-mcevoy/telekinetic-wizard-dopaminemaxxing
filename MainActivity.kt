@@ -1,16 +1,15 @@
 package com.emery.reelsgesture
 
 import android.Manifest
-import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
-import android.content.ServiceConnection
 import android.content.pm.PackageManager
 import android.graphics.Color
 import android.graphics.drawable.GradientDrawable
 import android.os.Build
 import android.os.Bundle
-import android.os.IBinder
+import android.os.Handler
+import android.os.Looper
 import android.provider.Settings
 import android.view.Gravity
 import android.view.View
@@ -33,27 +32,24 @@ class MainActivity : AppCompatActivity() {
     private lateinit var statusChip: TextView
     private lateinit var tuneDrawer: LinearLayout
 
-    private var gestureService: CameraGestureService? = null
-    private var bound = false
+    private val uiHandler = Handler(Looper.getMainLooper())
+    private var uiAttached = false
 
-    private val conn = object : ServiceConnection {
-        override fun onServiceConnected(name: ComponentName?, binder: IBinder?) {
-            val svc = (binder as? CameraGestureService.LocalBinder)?.getService() ?: return
-            gestureService = svc
-            bound = true
-            svc.attachForegroundUi(previewView.surfaceProvider) { frame ->
-                overlayView.updateFrame(frame)
-                runOnUiThread {
-                    statusChip.text = "HANDS: ${frame.hands.size}/4 · ${frame.inferenceMs}ms"
+    private val attachPoller = object : Runnable {
+        override fun run() {
+            val svc = CameraGestureService.activeInstance
+            if (svc != null && !uiAttached) {
+                uiAttached = true
+                svc.attachForegroundUi(previewView.surfaceProvider) { frame ->
+                    overlayView.updateFrame(frame)
+                    runOnUiThread {
+                        statusChip.text = "HANDS: ${frame.hands.size}/4 · ${frame.inferenceMs}ms"
+                    }
                 }
+                refreshButtons()
+            } else if (svc == null && CameraGestureService.isRunning) {
+                uiHandler.postDelayed(this, 120L)
             }
-            refreshButtons()
-        }
-
-        override fun onServiceDisconnected(name: ComponentName?) {
-            gestureService = null
-            bound = false
-            refreshButtons()
         }
     }
 
@@ -71,7 +67,6 @@ class MainActivity : AppCompatActivity() {
         root.addView(previewView, FrameLayout.LayoutParams(-1, -1))
         root.addView(overlayView, FrameLayout.LayoutParams(-1, -1))
 
-        // Top Control Strip
         val topBar = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
@@ -83,13 +78,13 @@ class MainActivity : AppCompatActivity() {
         btnA11y = makeSmallButton("A11Y") {
             startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
         }
-        val btnIds = makeSmallButton("IDs:ON") {
+        val btnIds = makeSmallButton("IDs:ON") { btn ->
             overlayView.showJointIds = !overlayView.showJointIds
-            (it as Button).text = if (overlayView.showJointIds) "IDs:ON" else "IDs:OFF"
+            (btn as Button).text = if (overlayView.showJointIds) "IDs:ON" else "IDs:OFF"
         }
-        val btnMode = makeSmallButton("FULL") {
+        val btnMode = makeSmallButton("FULL") { btn ->
             overlayView.compactTelemetry = !overlayView.compactTelemetry
-            (it as Button).text = if (overlayView.compactTelemetry) "COMPACT" else "FULL"
+            (btn as Button).text = if (overlayView.compactTelemetry) "COMPACT" else "FULL"
         }
         val btnTune = makeSmallButton("TUNE") {
             tuneDrawer.visibility = if (tuneDrawer.visibility == View.VISIBLE) View.GONE else View.VISIBLE
@@ -109,12 +104,8 @@ class MainActivity : AppCompatActivity() {
         topBar.addView(btnTune)
         topBar.addView(statusChip)
 
-        root.addView(
-            topBar,
-            FrameLayout.LayoutParams(-1, -2, Gravity.TOP)
-        )
+        root.addView(topBar, FrameLayout.LayoutParams(-1, -2, Gravity.TOP))
 
-        // Calibration Drawer (Bottom-Right)
         tuneDrawer = buildTuneDrawer(dp)
         root.addView(
             tuneDrawer,
@@ -129,25 +120,36 @@ class MainActivity : AppCompatActivity() {
 
     override fun onStart() {
         super.onStart()
+        tryAttachPreview()
         refreshButtons()
-        if (CameraGestureService.isRunning) {
-            bindService(Intent(this, CameraGestureService::class.java), conn, 0)
-        }
     }
 
     override fun onResume() {
         super.onResume()
+        tryAttachPreview()
         refreshButtons()
     }
 
     override fun onStop() {
-        // Detach preview & overlay immediately so Instagram has ZERO background UI/overhead
-        gestureService?.detachForegroundUi()
-        if (bound) {
-            unbindService(conn)
-            bound = false
-        }
+        uiHandler.removeCallbacks(attachPoller)
+        uiAttached = false
+        CameraGestureService.activeInstance?.detachForegroundUi()
         super.onStop()
+    }
+
+    private fun tryAttachPreview() {
+        val svc = CameraGestureService.activeInstance
+        if (svc != null && !uiAttached) {
+            uiAttached = true
+            svc.attachForegroundUi(previewView.surfaceProvider) { frame ->
+                overlayView.updateFrame(frame)
+                runOnUiThread {
+                    statusChip.text = "HANDS: ${frame.hands.size}/4 · ${frame.inferenceMs}ms"
+                }
+            }
+        } else {
+            uiHandler.postDelayed(attachPoller, 120L)
+        }
     }
 
     private fun ensurePermissionsAndStart() {
@@ -161,34 +163,39 @@ class MainActivity : AppCompatActivity() {
         if (missing.isNotEmpty()) {
             ActivityCompat.requestPermissions(this, missing.toTypedArray(), 101)
         } else {
-            startAndBindEngine()
+            startEngine()
         }
     }
 
-    override fun onRequestPermissionsResult(reqCode: Int, perms: Array<out String>, res: IntArray) {
-        super.onRequestPermissionsResult(reqCode, perms, res)
+    override fun onRequestPermissionsResult(
+        requestCode: Int,
+        permissions: Array<out String>,
+        grantResults: IntArray
+    ) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
         if (ContextCompat.checkSelfPermission(this, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) {
-            startAndBindEngine()
+            startEngine()
         }
     }
 
     private fun toggleEngine() {
         if (CameraGestureService.isRunning) {
-            gestureService?.detachForegroundUi()
-            if (bound) { unbindService(conn); bound = false }
+            uiHandler.removeCallbacks(attachPoller)
+            uiAttached = false
+            CameraGestureService.activeInstance?.detachForegroundUi()
             stopService(Intent(this, CameraGestureService::class.java))
             statusChip.text = "STOPPED"
         } else {
             ensurePermissionsAndStart()
         }
-        refreshButtons()
+        uiHandler.postDelayed({ refreshButtons() }, 150L)
     }
 
-    private fun startAndBindEngine() {
+    private fun startEngine() {
         val intent = Intent(this, CameraGestureService::class.java)
         ContextCompat.startForegroundService(this, intent)
-        bindService(intent, conn, Context.BIND_AUTO_CREATE)
-        refreshButtons()
+        uiHandler.postDelayed(attachPoller, 120L)
+        uiHandler.postDelayed({ refreshButtons() }, 200L)
     }
 
     private fun refreshButtons() {
@@ -246,10 +253,10 @@ class MainActivity : AppCompatActivity() {
 
         val igOnlyBtn = makeSmallButton(
             if (prefs.getBoolean(ReelsAccessibilityService.KEY_IG_ONLY, true)) "TARGET: INSTAGRAM ONLY" else "TARGET: ANY APP"
-        ) {
+        ) { btn ->
             val next = !prefs.getBoolean(ReelsAccessibilityService.KEY_IG_ONLY, true)
             prefs.edit().putBoolean(ReelsAccessibilityService.KEY_IG_ONLY, next).apply()
-            (it as Button).text = if (next) "TARGET: INSTAGRAM ONLY" else "TARGET: ANY APP"
+            (btn as Button).text = if (next) "TARGET: INSTAGRAM ONLY" else "TARGET: ANY APP"
         }
         box.addView(igOnlyBtn)
         return box
@@ -271,7 +278,7 @@ class MainActivity : AppCompatActivity() {
             layoutParams = LinearLayout.LayoutParams(-2, -2).apply {
                 rightMargin = (5 * dp).toInt()
             }
-            setOnClickListener(onClick)
+            setOnClickListener { v -> onClick(v) }
         }
     }
 

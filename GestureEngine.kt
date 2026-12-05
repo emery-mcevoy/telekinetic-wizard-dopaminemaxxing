@@ -1,7 +1,10 @@
 package com.emery.reelsgesture
 
 import com.google.mediapipe.tasks.components.containers.Category
+import com.google.mediapipe.tasks.components.containers.Landmark
+import com.google.mediapipe.tasks.components.containers.NormalizedLandmark
 import com.google.mediapipe.tasks.vision.gesturerecognizer.GestureRecognizerResult
+import kotlin.math.abs
 import kotlin.math.atan2
 import kotlin.math.hypot
 import kotlin.math.max
@@ -34,7 +37,7 @@ data class HandTelemetry(
     val isPinching: Boolean,
     val palmRollDeg: Float,
     val spreadCm: Float,
-    val fingerExtended: BooleanArray // [THM, IDX, MID, RNG, PNK]
+    val fingerExtended: BooleanArray
 )
 
 data class GestureAlert(
@@ -62,7 +65,7 @@ class GestureEngine(private val onReelsAction: (ReelsAction, GestureAlert) -> Un
         val palmLen: Float,
         val idxExt: Boolean,
         val otherCurledCount: Int,
-        val palmFacingCam: Boolean,
+        val palmOpenFacing: Boolean,
         val avgTipRatio: Float,
         val thumbRelNormY: Float,
         val thumbRelWorldY: Float,
@@ -130,7 +133,7 @@ class GestureEngine(private val onReelsAction: (ReelsAction, GestureAlert) -> Un
         val gestLists = result.gestures()
         val handLists = extractHandedness(result)
 
-        val telemetries = if (computeFullTelemetry) ArrayList<HandTelemetry>(lmLists.size) else emptyList()
+        val telemetries = ArrayList<HandTelemetry>(if (computeFullTelemetry) lmLists.size else 0)
 
         for (i in lmLists.indices) {
             val lms = lmLists[i]
@@ -153,9 +156,7 @@ class GestureEngine(private val onReelsAction: (ReelsAction, GestureAlert) -> Un
             val palmLen = max(0.045f, hypot(midMcp.x() - wrist.x(), midMcp.y() - wrist.y()))
             val palmY = (wrist.y() + idxMcp.y() + midMcp.y() + pnkMcp.y()) * 0.25f
 
-            // Finger extension states (scale-invariant 3D distance ratio)
             val ext = BooleanArray(5)
-            // Thumb: tip(4) to pinky_mcp(17) vs ip(3) to pinky_mcp(17)
             val thmTipPnk = dist3(lms[4], pnkMcp)
             val thmIpPnk = max(1e-4f, dist3(lms[3], pnkMcp))
             ext[0] = (thmTipPnk / thmIpPnk) > 1.14f
@@ -163,10 +164,13 @@ class GestureEngine(private val onReelsAction: (ReelsAction, GestureAlert) -> Un
             val tipIds = intArrayOf(8, 12, 16, 20)
             val pipIds = intArrayOf(6, 10, 14, 18)
             var sumTipRatio = 0f
+            var openFourCount = 0
             for (f in 0..3) {
                 val dTip = dist3(lms[tipIds[f]], wrist)
                 val dPip = max(1e-4f, dist3(lms[pipIds[f]], wrist))
-                ext[f + 1] = (dTip / dPip) > 1.16f
+                val isExt = (dTip / dPip) > 1.16f
+                ext[f + 1] = isExt
+                if (isExt) openFourCount++
                 sumTipRatio += dTip / palmLen
             }
             val avgTipRatio = sumTipRatio * 0.25f
@@ -174,19 +178,10 @@ class GestureEngine(private val onReelsAction: (ReelsAction, GestureAlert) -> Un
             val otherCurledCount = (if (!ext[2]) 1 else 0) + (if (!ext[3]) 1 else 0) + (if (!ext[4]) 1 else 0)
             val fourCurled = !ext[1] && !ext[2] && !ext[3] && !ext[4]
 
-            // Camera-facing palm normal check (unmirrored MediaPipe normalized coords)
-            val v1x = idxMcp.x() - wrist.x()
-            val v1y = idxMcp.y() - wrist.y()
-            val v2x = pnkMcp.x() - wrist.x()
-            val v2y = pnkMcp.y() - wrist.y()
-            val crossZ = v1x * v2y - v1y * v2x
-            val palmFacingCam = if (handLabel.equals("Left", ignoreCase = true)) {
-                crossZ > -0.004f
-            } else {
-                crossZ < 0.004f
-            }
+            val knuckleSpread = hypot(idxMcp.x() - pnkMcp.x(), idxMcp.y() - pnkMcp.y()) / palmLen
+            val palmOpenFacing = gestName == "Open_Palm" ||
+                (openFourCount >= 4 && avgTipRatio > 1.48f && knuckleSpread > 0.38f)
 
-            // Knuckle-referenced thumb metrics for behind-fingers gestures
             val knuckleY = (idxMcp.y() + midMcp.y()) * 0.5f
             val thumbRelNormY = (lms[4].y() - knuckleY) / palmLen
             val thumbRelWorldY = if (wlms != null) {
@@ -208,7 +203,7 @@ class GestureEngine(private val onReelsAction: (ReelsAction, GestureAlert) -> Un
                 palmLen = palmLen,
                 idxExt = ext[1],
                 otherCurledCount = otherCurledCount,
-                palmFacingCam = palmFacingCam,
+                palmOpenFacing = palmOpenFacing,
                 avgTipRatio = avgTipRatio,
                 thumbRelNormY = thumbRelNormY,
                 thumbRelWorldY = thumbRelWorldY,
@@ -223,11 +218,16 @@ class GestureEngine(private val onReelsAction: (ReelsAction, GestureAlert) -> Un
             evaluateHandGestures(track, sample, handLabel, gestName, gestScore, nowMs)
 
             if (computeFullTelemetry) {
-                var minX = 1f; var maxX = 0f; var minY = 1f; var maxY = 0f
+                var minX = 1f
+                var maxX = 0f
+                var minY = 1f
+                var maxY = 0f
                 val normVecs = ArrayList<Vec3>(21)
                 for (lm in lms) {
-                    minX = min(minX, lm.x()); maxX = max(maxX, lm.x())
-                    minY = min(minY, lm.y()); maxY = max(maxY, lm.y())
+                    minX = min(minX, lm.x())
+                    maxX = max(maxX, lm.x())
+                    minY = min(minY, lm.y())
+                    maxY = max(maxY, lm.y())
                     normVecs.add(Vec3(lm.x(), lm.y(), lm.z()))
                 }
                 val worldVecs = ArrayList<Vec3>(21)
@@ -238,10 +238,16 @@ class GestureEngine(private val onReelsAction: (ReelsAction, GestureAlert) -> Un
                 }
                 val pinch2D = hypot(lms[4].x() - lms[8].x(), lms[4].y() - lms[8].y())
                 val pinch3DCm = if (wlms != null) dist3W(wlms[4], wlms[8]) * 100f else pinch2D * 25f
-                val spreadCm = if (wlms != null) dist3W(wlms[4], wlms[20]) * 100f else hypot(lms[4].x() - lms[20].x(), lms[4].y() - lms[20].y()) * 25f
-                val rollDeg = Math.toDegrees(atan2((pnkMcp.y() - idxMcp.y()).toDouble(), (pnkMcp.x() - idxMcp.x()).toDouble())).toFloat()
+                val spreadCm = if (wlms != null) {
+                    dist3W(wlms[4], wlms[20]) * 100f
+                } else {
+                    hypot(lms[4].x() - lms[20].x(), lms[4].y() - lms[20].y()) * 25f
+                }
+                val rollDeg = Math.toDegrees(
+                    atan2((pnkMcp.y() - idxMcp.y()).toDouble(), (pnkMcp.x() - idxMcp.x()).toDouble())
+                ).toFloat()
 
-                (telemetries as ArrayList).add(
+                telemetries.add(
                     HandTelemetry(
                         handedness = handLabel,
                         handednessScore = handScore,
@@ -282,7 +288,6 @@ class GestureEngine(private val onReelsAction: (ReelsAction, GestureAlert) -> Un
         gestScore: Float,
         now: Long
     ) {
-        // Compute instantaneous 25..115ms palm velocity for mid-stroke flick onset
         var refFlick: Sample? = null
         for (i in track.samples.size - 2 downTo 0) {
             val s = track.samples[i]
@@ -300,9 +305,8 @@ class GestureEngine(private val onReelsAction: (ReelsAction, GestureAlert) -> Un
             val dtSec = (now - refFlick.t) / 1000f
             val dyNorm = (cur.palmY - refFlick.palmY) / cur.palmLen
             val vyNorm = dyNorm / dtSec
-            palmSpeedNorm = kotlin.math.abs(vyNorm)
+            palmSpeedNorm = abs(vyNorm)
 
-            // Quiet release of latches and early rebound unlock when hand settles
             if (palmSpeedNorm < 1.15f) {
                 track.flickDownLatched = false
                 track.flickUpLatched = false
@@ -311,7 +315,6 @@ class GestureEngine(private val onReelsAction: (ReelsAction, GestureAlert) -> Un
             val idxRecentlyExtended = cur.idxExt || track.samples.any { now - it.t <= 130L && it.idxExt }
             val pointerPoseValid = idxRecentlyExtended && cur.otherCurledCount >= 2
 
-            // 1. POINTER FLICK DOWN -> Scroll 1 Reel UP (older reel)
             if (pointerPoseValid &&
                 !track.flickDownLatched &&
                 now >= track.blockDownUntil &&
@@ -320,12 +323,11 @@ class GestureEngine(private val onReelsAction: (ReelsAction, GestureAlert) -> Un
             ) {
                 track.flickDownLatched = true
                 track.blockDownUntil = now + 310L
-                track.blockUpUntil = now + 520L // block recovery stroke
+                track.blockUpUntil = now + 520L
                 emit("POINTER FLICK DOWN · REEL UP", hand, ReelsAction.SCROLL_OLD_UP, now)
                 return
             }
 
-            // 2. POINTER FLICK UP -> Scroll 1 Reel DOWN (newer reel)
             if (pointerPoseValid &&
                 !track.flickUpLatched &&
                 now >= track.blockUpUntil &&
@@ -334,19 +336,17 @@ class GestureEngine(private val onReelsAction: (ReelsAction, GestureAlert) -> Un
             ) {
                 track.flickUpLatched = true
                 track.blockUpUntil = now + 310L
-                track.blockDownUntil = now + 520L // block recovery stroke
+                track.blockDownUntil = now + 520L
                 emit("POINTER FLICK UP · REEL DOWN", hand, ReelsAction.SCROLL_NEW_DOWN, now)
                 return
             }
         }
 
-        // 3. PALM TO FIST (Mid-curl velocity trigger -> Save + quick tap return)
-        val openFingersCount = if (cur.avgTipRatio > 1.50f) 4 else 0
-        if (cur.palmFacingCam && openFingersCount >= 4) {
+        if (cur.palmOpenFacing) {
             track.palmArmedAt = now
             track.armedPeakRatio = max(track.armedPeakRatio, cur.avgTipRatio)
         }
-        if (track.palmArmedAt > 0L && now - track.palmArmedAt <= 550L && now >= track.fistCooldownUntil) {
+        if (track.palmArmedAt > 0L && now - track.palmArmedAt <= 600L && now >= track.fistCooldownUntil) {
             val prevCurl = track.samples.lastOrNull { now - it.t in 25L..110L }
             val curlRate = if (prevCurl != null) {
                 (cur.avgTipRatio - prevCurl.avgTipRatio) / ((now - prevCurl.t) / 1000f)
@@ -354,8 +354,9 @@ class GestureEngine(private val onReelsAction: (ReelsAction, GestureAlert) -> Un
 
             val midCurlTrigger = cur.avgTipRatio < 1.38f &&
                 cur.avgTipRatio < track.armedPeakRatio * 0.85f &&
-                curlRate < -1.85f
-            val completedFistTrigger = cur.fourCurled && cur.avgTipRatio < 1.29f
+                curlRate < -1.80f
+            val completedFistTrigger = (gestName == "Closed_Fist" && gestScore >= 0.50f) ||
+                (cur.fourCurled && cur.avgTipRatio < 1.29f)
 
             if (midCurlTrigger || completedFistTrigger) {
                 track.palmArmedAt = 0L
@@ -364,12 +365,11 @@ class GestureEngine(private val onReelsAction: (ReelsAction, GestureAlert) -> Un
                 emit("PALM TO FIST · SAVE REEL", hand, ReelsAction.SAVE_AND_RETURN, now)
                 return
             }
-        } else if (now - track.palmArmedAt > 550L) {
+        } else if (track.palmArmedAt > 0L && now - track.palmArmedAt > 600L) {
             track.palmArmedAt = 0L
             track.armedPeakRatio = 0f
         }
 
-        // 4. Default Pack: Thumb_Up (Frame-1 instant trigger -> Like)
         if (gestName == "Thumb_Up" && gestScore >= 0.58f && palmSpeedNorm < 2.6f) {
             track.lastThumbUpSeen = now
             if (!track.thumbUpLatched && now >= track.likeCooldownUntil) {
@@ -382,7 +382,6 @@ class GestureEngine(private val onReelsAction: (ReelsAction, GestureAlert) -> Un
             track.thumbUpLatched = false
         }
 
-        // 5. Default Pack: Victory (Frame-1 instant trigger -> Pause / Unpause)
         if (gestName == "Victory" && gestScore >= 0.58f && palmSpeedNorm < 2.6f) {
             track.lastVictorySeen = now
             if (!track.victoryLatched && now >= track.playPauseCooldownUntil) {
@@ -395,7 +394,6 @@ class GestureEngine(private val onReelsAction: (ReelsAction, GestureAlert) -> Un
             track.victoryLatched = false
         }
 
-        // 6 & 7. Custom Dynamic: Thumb Up / Down Behind Curled Fingers (Foreground Telemetry Alerts)
         val steadyCurled = cur.fourCurled && cur.thumbBehind &&
             track.samples.count { now - it.t <= 220L && it.fourCurled } >= 3
         if (steadyCurled && now >= track.thumbBehindCooldownUntil) {
@@ -423,20 +421,14 @@ class GestureEngine(private val onReelsAction: (ReelsAction, GestureAlert) -> Un
         onReelsAction(action, alert)
     }
 
-    private fun dist3(
-        a: com.google.mediapipe.tasks.components.containers.NormalizedLandmark,
-        b: com.google.mediapipe.tasks.components.containers.NormalizedLandmark
-    ): Float {
+    private fun dist3(a: NormalizedLandmark, b: NormalizedLandmark): Float {
         val dx = a.x() - b.x()
         val dy = a.y() - b.y()
         val dz = a.z() - b.z()
         return sqrt(dx * dx + dy * dy + dz * dz)
     }
 
-    private fun dist3W(
-        a: com.google.mediapipe.tasks.components.containers.Landmark,
-        b: com.google.mediapipe.tasks.components.containers.Landmark
-    ): Float {
+    private fun dist3W(a: Landmark, b: Landmark): Float {
         val dx = a.x() - b.x()
         val dy = a.y() - b.y()
         val dz = a.z() - b.z()

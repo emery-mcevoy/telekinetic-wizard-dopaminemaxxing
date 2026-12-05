@@ -4,12 +4,13 @@ import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
+import android.app.Service
 import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.graphics.Bitmap
 import android.graphics.Matrix
-import android.os.Binder
 import android.os.Build
+import android.os.IBinder
 import android.os.SystemClock
 import android.util.Size
 import androidx.camera.core.CameraSelector
@@ -19,8 +20,11 @@ import androidx.camera.core.Preview
 import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
-import androidx.lifecycle.LifecycleService
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleOwner
+import androidx.lifecycle.LifecycleRegistry
 import com.google.mediapipe.framework.image.BitmapImageBuilder
+import com.google.mediapipe.framework.image.MPImage
 import com.google.mediapipe.tasks.core.BaseOptions
 import com.google.mediapipe.tasks.core.Delegate
 import com.google.mediapipe.tasks.vision.core.RunningMode
@@ -30,21 +34,25 @@ import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
 import kotlin.math.max
 
-class CameraGestureService : LifecycleService() {
+class CameraGestureService : Service(), LifecycleOwner {
 
     companion object {
         const val ACTION_STOP = "com.emery.reelsgesture.STOP"
         private const val CHANNEL_ID = "reels_gesture_cam"
         private const val NOTIF_ID = 4102
-        @Volatile var isRunning = false
+
+        @Volatile
+        var activeInstance: CameraGestureService? = null
             private set
+
+        val isRunning: Boolean
+            get() = activeInstance != null
     }
 
-    inner class LocalBinder : Binder() {
-        fun getService(): CameraGestureService = this@CameraGestureService
-    }
+    private val lifecycleRegistry = LifecycleRegistry(this)
+    override val lifecycle: Lifecycle
+        get() = lifecycleRegistry
 
-    private val binder = LocalBinder()
     private val cameraExecutor = Executors.newSingleThreadExecutor()
     private var cameraProvider: ProcessCameraProvider? = null
     private var previewUseCase: Preview? = null
@@ -64,21 +72,21 @@ class CameraGestureService : LifecycleService() {
         }
     }
 
-    override fun onBind(intent: Intent): android.os.IBinder {
-        super.onBind(intent)
-        return binder
-    }
+    override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onCreate() {
         super.onCreate()
-        isRunning = true
+        activeInstance = this
+        lifecycleRegistry.handleLifecycleEvent(Lifecycle.Event.ON_CREATE)
+        lifecycleRegistry.handleLifecycleEvent(Lifecycle.Event.ON_START)
+        lifecycleRegistry.handleLifecycleEvent(Lifecycle.Event.ON_RESUME)
+
         startForegroundWithCameraType()
         cameraExecutor.execute { initMediaPipeRecognizer() }
         startCameraPipeline()
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        super.onStartCommand(intent, flags, startId)
         if (intent?.action == ACTION_STOP) {
             stopSelf()
             return START_NOT_STICKY
@@ -87,9 +95,14 @@ class CameraGestureService : LifecycleService() {
     }
 
     override fun onDestroy() {
-        isRunning = false
+        if (activeInstance === this) activeInstance = null
         uiCallback = null
+        surfaceProvider = null
         cameraProvider?.unbindAll()
+        lifecycleRegistry.handleLifecycleEvent(Lifecycle.Event.ON_PAUSE)
+        lifecycleRegistry.handleLifecycleEvent(Lifecycle.Event.ON_STOP)
+        lifecycleRegistry.handleLifecycleEvent(Lifecycle.Event.ON_DESTROY)
+
         cameraExecutor.execute {
             recognizer?.close()
             recognizer = null
@@ -104,7 +117,9 @@ class CameraGestureService : LifecycleService() {
     ) {
         surfaceProvider = provider
         uiCallback = onTelemetry
-        bindCameraUseCases()
+        ContextCompat.getMainExecutor(this).execute {
+            bindCameraUseCases()
+        }
     }
 
     fun detachForegroundUi() {
@@ -144,7 +159,9 @@ class CameraGestureService : LifecycleService() {
             .setMinHandDetectionConfidence(0.45f)
             .setMinHandPresenceConfidence(0.45f)
             .setMinTrackingConfidence(0.45f)
-            .setResultListener { result, input -> onMediaPipeResult(result, input.width, input.height) }
+            .setResultListener { result: GestureRecognizerResult, input: MPImage ->
+                onMediaPipeResult(result, input.width, input.height)
+            }
             .build()
 
         return GestureRecognizer.createFromOptions(this, options)
@@ -260,7 +277,7 @@ class CameraGestureService : LifecycleService() {
             .addAction(android.R.drawable.ic_media_pause, "Stop", stopIntent)
             .build()
 
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
             startForeground(NOTIF_ID, notif, ServiceInfo.FOREGROUND_SERVICE_TYPE_CAMERA)
         } else {
             startForeground(NOTIF_ID, notif)

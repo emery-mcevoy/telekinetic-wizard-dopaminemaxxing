@@ -20,10 +20,10 @@ class ReelsAccessibilityService : AccessibilityService() {
             private set
 
         const val PREFS = "reels_gesture_prefs"
-        const val KEY_LIKE_Y = "like_y_pct"       // default 46.5%
-        const val KEY_SAVE_Y = "save_y_pct"       // default 78.0%
-        const val KEY_RETURN_DELAY = "ret_delay"  // default 210ms
-        const val KEY_IG_ONLY = "ig_only"         // default true
+        const val KEY_LIKE_Y = "like_y_pct"
+        const val KEY_SAVE_Y = "save_y_pct"
+        const val KEY_RETURN_DELAY = "ret_delay"
+        const val KEY_IG_ONLY = "ig_only"
     }
 
     private val mainHandler = Handler(Looper.getMainLooper())
@@ -63,11 +63,9 @@ class ReelsAccessibilityService : AccessibilityService() {
 
         when (action) {
             ReelsAction.SCROLL_OLD_UP -> {
-                // Flick Down -> Swipe finger DOWN so Reel scrolls UP to previous/old reel
                 dispatchSwipe(w * 0.50f, h * 0.25f, w * 0.50f, h * 0.78f, 55L)
             }
             ReelsAction.SCROLL_NEW_DOWN -> {
-                // Flick Up -> Swipe finger UP so Reel scrolls DOWN to next/new reel
                 dispatchSwipe(w * 0.50f, h * 0.76f, w * 0.50f, h * 0.24f, 55L)
             }
             ReelsAction.LIKE_REEL -> {
@@ -89,7 +87,6 @@ class ReelsAccessibilityService : AccessibilityService() {
 
                 dispatchTap(saveX, saveY, 26L)
                 mainHandler.postDelayed({
-                    // Tap upper Reel preview above "Add to collection" sheet to return cleanly
                     dispatchTap(w * 0.500f, h * 0.280f, 26L)
                 }, returnDelay)
             }
@@ -101,8 +98,8 @@ class ReelsAccessibilityService : AccessibilityService() {
         val root = rootInActiveWindow ?: return null
         return try {
             val byId = root.findAccessibilityNodeInfosByViewId("com.instagram.android:id/$idHint")
-            val candidate = byId.firstOrNull { isValidRailNode(it, w, h) }
-                ?: root.findAccessibilityNodeInfosByText(descHint).firstOrNull { node ->
+            val candidate = byId?.firstOrNull { isValidRailNode(it, w, h) }
+                ?: root.findAccessibilityNodeInfosByText(descHint)?.firstOrNull { node ->
                     val cd = node.contentDescription?.toString() ?: ""
                     cd.contains(descHint, ignoreCase = true) && isValidRailNode(node, w, h)
                 }
