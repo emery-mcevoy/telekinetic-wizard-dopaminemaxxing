@@ -1,0 +1,2940 @@
+<!DOCTYPE html>
+<html lang="en" class="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
+  <meta name="theme-color" content="#020617" />
+  <meta name="mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <meta name="apple-mobile-web-app-title" content="Reels Gesture AI" />
+  <title>Reels Gesture AI • Hand Bone Telemetry & Low-Latency Accessibility PWA</title>
+
+  <!-- Fonts: Inter + JetBrains Mono -->
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600;700&display=swap" rel="stylesheet" />
+
+  <!-- Tailwind CSS -->
+  <script src="https://cdn.tailwindcss.com"></script>
+  <script>
+    tailwind.config = {
+      darkMode: 'class',
+      theme: {
+        extend: {
+          fontFamily: {
+            sans: ['Inter', 'system-ui', 'sans-serif'],
+            mono: ['JetBrains Mono', 'monospace']
+          }
+        }
+      }
+    };
+  </script>
+
+  <style>
+    /* Custom thin scrollbars */
+    ::-webkit-scrollbar {
+      width: 5px;
+      height: 5px;
+    }
+    ::-webkit-scrollbar-track {
+      background: rgba(15, 23, 42, 0.45);
+      border-radius: 9999px;
+    }
+    ::-webkit-scrollbar-thumb {
+      background: rgba(56, 189, 248, 0.42);
+      border-radius: 9999px;
+    }
+    ::-webkit-scrollbar-thumb:hover {
+      background: rgba(56, 189, 248, 0.75);
+    }
+
+    /* Mirrored front-facing video ONLY; canvas mirrors X mathematically so labels read left-to-right */
+    .mirror-video {
+      transform: scaleX(-1);
+    }
+
+    /* Frosted dark HUD panels */
+    .hud-frosted {
+      background: rgba(9, 14, 26, 0.72);
+      backdrop-filter: blur(12px);
+      -webkit-backdrop-filter: blur(12px);
+      box-shadow: 0 18px 42px -14px rgba(0, 0, 0, 0.78), inset 0 1px 0 rgba(255, 255, 255, 0.08);
+    }
+
+    .modal-frosted {
+      background: rgba(9, 14, 26, 0.90);
+      backdrop-filter: blur(18px);
+      -webkit-backdrop-filter: blur(18px);
+      box-shadow: 0 24px 60px -12px rgba(0, 0, 0, 0.88), inset 0 1px 0 rgba(255, 255, 255, 0.1);
+    }
+
+    /* Safe top positioning for mobile WebView / standalone PWA bars */
+    .telemetry-safe-top {
+      top: 54px;
+      max-height: calc(100dvh - 64px);
+    }
+    @media (min-width: 640px) {
+      .telemetry-safe-top {
+        top: 14px;
+        max-height: calc(100dvh - 28px);
+      }
+    }
+
+    /* Momentary (~1.10s) Ultra-Snappy Foreground Gesture Alert Animations */
+    @keyframes gesturePopLifecycle {
+      0% {
+        opacity: 0;
+        transform: translateY(-14px) scale(0.90);
+      }
+      12% {
+        opacity: 1;
+        transform: translateY(0) scale(1.02);
+      }
+      20% {
+        opacity: 1;
+        transform: translateY(0) scale(1);
+      }
+      78% {
+        opacity: 1;
+        transform: translateY(0) scale(1);
+      }
+      100% {
+        opacity: 0;
+        transform: translateY(-8px) scale(0.96);
+      }
+    }
+
+    @keyframes gestureBarSweep {
+      0% {
+        transform: scaleX(1);
+      }
+      100% {
+        transform: scaleX(0);
+      }
+    }
+
+    .gesture-toast-anim {
+      animation: gesturePopLifecycle 1.1s cubic-bezier(0.16, 1, 0.3, 1) forwards;
+    }
+
+    .gesture-bar-anim {
+      transform-origin: left center;
+      animation: gestureBarSweep 1.1s linear forwards;
+    }
+
+    input[type="range"] {
+      accent-color: #38bdf8;
+    }
+  </style>
+</head>
+<body class="bg-slate-950 text-slate-100 font-sans antialiased overflow-hidden select-none w-screen h-[100dvh] relative">
+
+  <!-- =========================================================================
+       MAIN FULL-BLEED CAMERA + HIGH-DPI BONE CANVAS VIEWPORT
+       (Zero rendering occurs when document.hidden === true on Instagram!)
+       ========================================================================= -->
+  <main id="viewport" class="relative w-full h-full overflow-hidden bg-slate-950">
+
+    <!-- Low-Latency Front-Facing Webcam Video (480x360 @ 60fps ideal) -->
+    <video
+      id="webcam"
+      autoplay
+      playsinline
+      muted
+      class="mirror-video absolute inset-0 w-full h-full object-cover opacity-0 transition-opacity duration-300"
+    ></video>
+
+    <!-- Synchronized Un-Transformed High-DPI Canvas (X-coords mirrored in JS) -->
+    <canvas
+      id="bone-canvas"
+      class="absolute inset-0 w-full h-full pointer-events-none"
+    ></canvas>
+
+    <!-- Subtle Ambient Edge Vignette -->
+    <div class="absolute inset-0 pointer-events-none bg-gradient-to-b from-slate-950/45 via-transparent to-slate-950/55"></div>
+
+    <!-- =========================================================================
+         FOREGROUND-ONLY MOMENTARY GESTURE + REELS ACTION ALERT OVERLAY
+         ========================================================================= -->
+    <div
+      id="gesture-alert-container"
+      aria-live="assertive"
+      class="fixed top-16 sm:top-5 left-1/2 -translate-x-1/2 z-[9999] w-[calc(100vw-1.5rem)] max-w-md flex flex-col items-center gap-2 pointer-events-none"
+    ></div>
+
+    <!-- =========================================================================
+         TOP-RIGHT STATUS BAR & REELS ACCESSIBILITY BRIDGE BUTTON (App Screen Only)
+         ========================================================================= -->
+    <div
+      id="top-right-pill"
+      class="hidden absolute top-3.5 right-3 sm:right-4 z-30 hud-frosted border border-slate-700/75 rounded-2xl px-2.5 py-1.5 flex items-center gap-2 text-[11px]"
+    >
+      <span id="status-live-dot" class="w-2 h-2 rounded-full bg-emerald-400 animate-pulse shrink-0"></span>
+      <span class="font-semibold text-slate-200 whitespace-nowrap">
+        HANDS: <span id="pill-hand-count" class="font-mono text-sky-400 text-xs">0</span>/4
+      </span>
+      <span class="text-slate-600 hidden md:inline">|</span>
+      <span class="font-mono text-emerald-300 hidden md:inline whitespace-nowrap" title="Per-frame MediaPipe inference latency">
+        <span id="pill-inf-ms">0.0</span>ms
+      </span>
+      <span class="text-slate-600 hidden sm:inline">|</span>
+      <span class="font-mono text-slate-300 hidden sm:inline whitespace-nowrap">
+        <span id="pill-fps">0</span> FPS
+      </span>
+      <button
+        id="toggle-joint-ids-btn"
+        type="button"
+        class="px-2 py-0.5 rounded-lg bg-slate-800/90 hover:bg-sky-500/20 border border-slate-600/80 hover:border-sky-400/60 text-[10px] font-mono text-slate-200 transition-colors whitespace-nowrap"
+      >
+        IDs: <span id="joint-ids-status" class="text-sky-400 font-bold">ON</span>
+      </button>
+
+      <!-- Reels Accessibility Bridge Drawer Trigger -->
+      <button
+        id="open-reels-drawer-btn"
+        type="button"
+        class="px-2.5 py-0.5 rounded-lg bg-gradient-to-r from-fuchsia-500/25 via-rose-500/25 to-amber-500/25 hover:from-fuchsia-500/40 hover:to-amber-500/40 border border-pink-400/50 text-[10px] font-semibold text-pink-200 flex items-center gap-1.5 transition-all whitespace-nowrap"
+      >
+        <span id="bridge-pill-dot" class="w-1.5 h-1.5 rounded-full bg-amber-400"></span>
+        <span>Reels Bridge</span>
+        <span id="pill-event-count" class="font-mono text-[10px] px-1 rounded bg-slate-950/70 text-amber-300">0</span>
+      </button>
+    </div>
+
+    <!-- =========================================================================
+         SINGLE-HAND TOP-LEFT TELEMETRY READOUT (Visible ONLY when landmarks.length === 1)
+         ========================================================================= -->
+    <aside
+      id="telemetry-hud"
+      aria-live="polite"
+      class="hidden telemetry-safe-top absolute left-3 sm:left-3.5 z-30 w-[calc(100vw-1.5rem)] sm:w-[435px] md:w-[460px] flex flex-col hud-frosted border border-sky-400/30 rounded-2xl overflow-hidden transition-opacity duration-150"
+    >
+      <!-- Telemetry Header -->
+      <div class="px-3.5 py-2.5 border-b border-slate-800/80 bg-slate-950/45 flex items-center justify-between gap-2 shrink-0">
+        <div class="flex items-center gap-2 min-w-0">
+          <span class="w-2 h-4 rounded-full bg-sky-400 shadow-[0_0_10px_#38bdf8] shrink-0"></span>
+          <div class="truncate">
+            <h1 class="text-[11px] font-bold uppercase tracking-wider text-sky-300 truncate">
+              Single-Hand Telemetry
+            </h1>
+            <p class="text-[10px] text-slate-400 truncate">
+              MediaPipe 21-Node Rig • <span id="hud-latency-readout" class="font-mono text-emerald-300">0.0ms</span> inf
+            </p>
+          </div>
+        </div>
+
+        <div class="flex items-center gap-1.5 shrink-0">
+          <span
+            id="delegate-badge"
+            class="px-2 py-0.5 rounded-md text-[10px] font-mono font-semibold bg-sky-500/15 text-sky-300 border border-sky-400/30"
+          >
+            GPU WASM
+          </span>
+          <button
+            id="toggle-compact-btn"
+            type="button"
+            class="px-2.5 py-0.5 rounded-md bg-slate-800/90 hover:bg-slate-700 border border-slate-600/80 text-[10px] font-mono font-semibold text-slate-200 transition-colors"
+          >
+            Compact
+          </button>
+        </div>
+      </div>
+
+      <!-- Telemetry Scrollable Body -->
+      <div id="telemetry-body" class="p-3 space-y-2.5 overflow-y-auto text-xs">
+
+        <!-- Sections 1 & 2: Built-in Static Gesture & Handedness -->
+        <div class="grid grid-cols-2 gap-2">
+          <!-- 1. GESTURE -->
+          <div class="rounded-xl bg-slate-950/55 border border-slate-800/90 p-2.5 flex flex-col justify-between">
+            <div class="flex items-center justify-between text-[10px] uppercase tracking-wider text-slate-400 font-semibold">
+              <span>1. GESTURE</span>
+              <span id="hud-gesture-icon" class="text-sm leading-none">🖐️</span>
+            </div>
+            <div class="mt-1.5 flex items-baseline justify-between gap-1">
+              <span id="hud-gesture-name" class="font-mono text-xs sm:text-sm font-bold text-emerald-400 truncate">None</span>
+              <span id="hud-gesture-score" class="font-mono text-[11px] text-slate-300 shrink-0">0.0%</span>
+            </div>
+            <div class="mt-1.5 w-full h-1.5 bg-slate-800/90 rounded-full overflow-hidden">
+              <div id="hud-gesture-bar" class="h-full bg-gradient-to-r from-emerald-500 to-teal-300 rounded-full transition-all duration-75" style="width: 0%"></div>
+            </div>
+          </div>
+
+          <!-- 2. HANDEDNESS -->
+          <div class="rounded-xl bg-slate-950/55 border border-slate-800/90 p-2.5 flex flex-col justify-between">
+            <div class="flex items-center justify-between text-[10px] uppercase tracking-wider text-slate-400 font-semibold">
+              <span>2. HANDEDNESS</span>
+              <span id="hud-hand-idx" class="font-mono text-[10px] text-sky-400">IDX: -</span>
+            </div>
+            <div class="mt-1.5 flex items-baseline justify-between gap-1">
+              <span id="hud-hand-name" class="font-mono text-xs sm:text-sm font-bold text-sky-300 truncate">—</span>
+              <span id="hud-hand-score" class="font-mono text-[11px] text-slate-300 shrink-0">0.0%</span>
+            </div>
+            <div class="mt-1.5 w-full h-1.5 bg-slate-800/90 rounded-full overflow-hidden">
+              <div id="hud-hand-bar" class="h-full bg-gradient-to-r from-sky-500 to-cyan-300 rounded-full transition-all duration-75" style="width: 0%"></div>
+            </div>
+          </div>
+        </div>
+
+        <!-- Section 3: POSE & KINEMATICS SUMMARY -->
+        <div class="rounded-xl bg-slate-950/55 border border-slate-800/90 p-2.5 space-y-2">
+          <div class="flex items-center justify-between">
+            <span class="text-[10px] uppercase tracking-wider text-slate-400 font-semibold">
+              3. POSE &amp; KINEMATICS SUMMARY
+            </span>
+            <span
+              id="hud-pinch-badge"
+              class="px-2 py-0.5 rounded-md text-[10px] font-mono font-semibold bg-slate-800/90 text-slate-400 border border-slate-700"
+            >
+              NO PINCH
+            </span>
+          </div>
+
+          <div class="grid grid-cols-2 gap-1.5 font-mono text-[11px]">
+            <div class="bg-slate-900/65 rounded-lg px-2 py-1.5 border border-slate-800/80">
+              <div class="text-[9px] font-sans uppercase text-slate-400">WRIST NORM (X, Y, Z)</div>
+              <div id="hud-wrist-norm" class="text-slate-100 truncate">0.000, 0.000, +0.000</div>
+            </div>
+            <div class="bg-slate-900/65 rounded-lg px-2 py-1.5 border border-slate-800/80">
+              <div class="text-[9px] font-sans uppercase text-slate-400">BOUNDING BOX (W × H)</div>
+              <div id="hud-bbox" class="text-slate-100 truncate">0.000 × 0.000</div>
+            </div>
+            <div class="bg-slate-900/65 rounded-lg px-2 py-1.5 border border-slate-800/80">
+              <div class="text-[9px] font-sans uppercase text-slate-400">THUMB-INDEX PINCH (2D / 3D)</div>
+              <div id="hud-pinch-dist" class="text-amber-300 truncate">0.000 / 0.0cm</div>
+            </div>
+            <div class="bg-slate-900/65 rounded-lg px-2 py-1.5 border border-slate-800/80">
+              <div class="text-[9px] font-sans uppercase text-slate-400">PALM ROLL ANGLE / SPREAD</div>
+              <div id="hud-roll-spread" class="text-slate-100 truncate">0.0° / 0.0cm</div>
+            </div>
+          </div>
+
+          <!-- PER-FINGER STATE (JOINT EXTENSION) -->
+          <div>
+            <div class="text-[9px] uppercase tracking-wider text-slate-400 mb-1 font-semibold">
+              PER-FINGER STATE (JOINT EXTENSION)
+            </div>
+            <div class="grid grid-cols-5 gap-1.5 text-center font-mono text-[10px]">
+              <div id="fstate-thm" class="rounded-lg py-1 bg-slate-800/80 border border-slate-700 text-slate-400">
+                <div class="font-sans text-[9px] text-slate-400">THM</div>
+                <div class="font-bold val">CURL</div>
+              </div>
+              <div id="fstate-idx" class="rounded-lg py-1 bg-slate-800/80 border border-slate-700 text-slate-400">
+                <div class="font-sans text-[9px] text-slate-400">IDX</div>
+                <div class="font-bold val">CURL</div>
+              </div>
+              <div id="fstate-mid" class="rounded-lg py-1 bg-slate-800/80 border border-slate-700 text-slate-400">
+                <div class="font-sans text-[9px] text-slate-400">MID</div>
+                <div class="font-bold val">CURL</div>
+              </div>
+              <div id="fstate-rng" class="rounded-lg py-1 bg-slate-800/80 border border-slate-700 text-slate-400">
+                <div class="font-sans text-[9px] text-slate-400">RNG</div>
+                <div class="font-bold val">CURL</div>
+              </div>
+              <div id="fstate-pnk" class="rounded-lg py-1 bg-slate-800/80 border border-slate-700 text-slate-400">
+                <div class="font-sans text-[9px] text-slate-400">PNK</div>
+                <div class="font-bold val">CURL</div>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- Section 4: 21 ANATOMICAL LANDMARKS -->
+        <div id="landmarks-section" class="rounded-xl bg-slate-950/55 border border-slate-800/90 overflow-hidden flex flex-col">
+          <div class="p-2.5 border-b border-slate-800/90 flex flex-wrap items-center justify-between gap-2 bg-slate-900/75">
+            <div>
+              <span class="text-[10px] uppercase tracking-wider text-slate-200 font-semibold">
+                4. 21 ANATOMICAL LANDMARKS
+              </span>
+              <span id="coord-mode-caption" class="block text-[9px] text-slate-400">
+                Side-by-Side: Normalized [0..1] &amp; Metric World [m]
+              </span>
+            </div>
+
+            <div class="inline-flex rounded-lg bg-slate-950 p-0.5 border border-slate-800 text-[10px] font-medium">
+              <button type="button" data-tab="both" class="coord-tab-btn px-2 py-1 rounded-md bg-sky-500/20 text-sky-300">
+                Side-by-Side
+              </button>
+              <button type="button" data-tab="norm" class="coord-tab-btn px-2 py-1 rounded-md text-slate-400 hover:text-slate-200">
+                Norm (x,y,z)
+              </button>
+              <button type="button" data-tab="world" class="coord-tab-btn px-2 py-1 rounded-md text-slate-400 hover:text-slate-200">
+                World (m)
+              </button>
+            </div>
+          </div>
+
+          <div class="max-h-44 sm:max-h-52 overflow-y-auto overflow-x-auto">
+            <table class="w-full text-left border-collapse font-mono text-[10px]">
+              <thead id="landmarks-thead" class="sticky top-0 bg-slate-950/95 text-slate-400 border-b border-slate-800 z-10"></thead>
+              <tbody id="landmarks-tbody" class="divide-y divide-slate-800/50"></tbody>
+            </table>
+          </div>
+        </div>
+
+      </div>
+    </aside>
+
+    <!-- =========================================================================
+         REELS ACCESSIBILITY BRIDGE & CALIBRATION DRAWER (Foreground App Screen Only)
+         ========================================================================= -->
+    <section
+      id="reels-drawer"
+      aria-label="Instagram Reels Accessibility Controller"
+      class="hidden fixed inset-y-0 right-0 z-40 w-full sm:w-[440px] modal-frosted border-l border-slate-800/90 flex flex-col overflow-hidden"
+    >
+      <!-- Drawer Header -->
+      <div class="px-4 py-3.5 border-b border-slate-800/90 bg-slate-950/60 flex items-center justify-between gap-2 shrink-0">
+        <div class="flex items-center gap-2.5 min-w-0">
+          <div class="w-8 h-8 rounded-xl bg-gradient-to-br from-fuchsia-500/25 via-rose-500/25 to-amber-500/25 border border-pink-400/40 flex items-center justify-center text-base shrink-0">
+            ⚡
+          </div>
+          <div class="truncate">
+            <h2 class="text-xs sm:text-sm font-bold text-white tracking-tight truncate">
+              Instagram Reels Accessibility Bridge
+            </h2>
+            <p class="text-[10px] text-slate-400 truncate">
+              Zero-UI Background Stealth • Mid-Stroke Onset Engine
+            </p>
+          </div>
+        </div>
+
+        <div class="flex items-center gap-1.5 shrink-0">
+          <button
+            id="pwa-install-btn"
+            type="button"
+            class="hidden px-2.5 py-1 rounded-lg bg-sky-500/20 hover:bg-sky-500/30 border border-sky-400/40 text-[10px] font-semibold text-sky-200 transition-colors"
+          >
+            Install PWA
+          </button>
+          <button
+            id="close-reels-drawer-btn"
+            type="button"
+            class="w-8 h-8 rounded-xl bg-slate-800/90 hover:bg-slate-700 border border-slate-700 text-slate-300 flex items-center justify-center text-sm font-bold"
+          >
+            ✕
+          </button>
+        </div>
+      </div>
+
+      <!-- Drawer Scrollable Content -->
+      <div class="p-4 space-y-4 overflow-y-auto text-xs flex-1">
+
+        <!-- 1. Bridge Transport & Background Stealth Status -->
+        <div class="rounded-2xl bg-slate-950/70 border border-slate-800 p-3.5 space-y-3">
+          <div class="flex items-center justify-between gap-2">
+            <span class="text-[10px] font-bold uppercase tracking-wider text-slate-400">
+              1. Android Accessibility Transport
+            </span>
+            <span
+              id="drawer-bridge-badge"
+              class="px-2 py-0.5 rounded-md text-[10px] font-mono font-semibold bg-amber-500/15 text-amber-300 border border-amber-400/35"
+            >
+              PROBING...
+            </span>
+          </div>
+
+          <div class="grid grid-cols-2 gap-2 font-mono text-[11px]">
+            <div class="rounded-xl bg-slate-900/80 border border-slate-800/90 p-2.5">
+              <div class="text-[9px] font-sans uppercase text-slate-400">ACTIVE CHANNEL</div>
+              <div id="drawer-channel-name" class="text-slate-100 font-semibold truncate mt-0.5">Standby / Demo</div>
+            </div>
+            <div class="rounded-xl bg-slate-900/80 border border-slate-800/90 p-2.5">
+              <div class="text-[9px] font-sans uppercase text-slate-400">ACCESSIBILITY SERVICE</div>
+              <div id="drawer-acc-status" class="text-slate-300 font-semibold truncate mt-0.5">Awaiting Host</div>
+            </div>
+          </div>
+
+          <!-- Background 50Hz Worker Keep-Alive & Stealth Mode -->
+          <div class="flex items-center justify-between gap-3 pt-1 border-t border-slate-800/80">
+            <div>
+              <div class="font-semibold text-slate-200 text-xs">Background 50Hz Stealth Loop</div>
+              <div class="text-[10px] text-slate-400">
+                Pumps MediaPipe (`numHands: 1`) with 0 UI when switched to Instagram
+              </div>
+            </div>
+            <label class="relative inline-flex items-center cursor-pointer shrink-0">
+              <input id="bg-keepalive-toggle" type="checkbox" checked class="sr-only peer" />
+              <div class="w-10 h-5 bg-slate-800 rounded-full peer peer-checked:bg-emerald-500/80 after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:rounded-full after:h-4 after:w-4 after:transition-all peer-checked:after:translate-x-5"></div>
+            </label>
+          </div>
+
+          <div class="grid grid-cols-2 gap-2 pt-1">
+            <button
+              id="open-acc-settings-btn"
+              type="button"
+              class="py-2 px-3 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-600/80 text-[11px] font-semibold text-slate-100 transition-colors"
+            >
+              Accessibility Settings
+            </button>
+            <button
+              id="reconnect-ws-btn"
+              type="button"
+              class="py-2 px-3 rounded-xl bg-sky-500/15 hover:bg-sky-500/25 border border-sky-400/40 text-[11px] font-semibold text-sky-200 transition-colors"
+            >
+              Reconnect Local :8765
+            </button>
+          </div>
+        </div>
+
+        <!-- 2. Mid-Gesture -> Instagram Reels Mapping Table -->
+        <div class="rounded-2xl bg-slate-950/70 border border-slate-800 p-3.5 space-y-2.5">
+          <div class="flex items-center justify-between">
+            <span class="text-[10px] font-bold uppercase tracking-wider text-slate-400">
+              2. Mid-Stroke Gesture Mappings (Left &amp; Right)
+            </span>
+            <span class="text-[10px] font-mono text-emerald-400">30–75ms Onset</span>
+          </div>
+
+          <div class="divide-y divide-slate-800/80 text-[11px]">
+            <div class="py-1.5 flex items-center justify-between gap-2">
+              <span class="font-semibold text-cyan-300">👇 Pointer Flick Down</span>
+              <span class="font-mono text-slate-300 text-[10px]">Swipe Down → Scroll UP (Old Reel)</span>
+            </div>
+            <div class="py-1.5 flex items-center justify-between gap-2">
+              <span class="font-semibold text-emerald-300">☝️ Pointer Flick Up</span>
+              <span class="font-mono text-slate-300 text-[10px]">Swipe Up → Scroll DOWN (New Reel)</span>
+            </div>
+            <div class="py-1.5 flex items-center justify-between gap-2">
+              <span class="font-semibold text-pink-300">👍 Thumb_Up (MP Pack)</span>
+              <span class="font-mono text-slate-300 text-[10px]">Tap Heart → Like Reel</span>
+            </div>
+            <div class="py-1.5 flex items-center justify-between gap-2">
+              <span class="font-semibold text-sky-300">✌️ Victory (MP Pack)</span>
+              <span class="font-mono text-slate-300 text-[10px]">Tap Center → Pause / Unpause</span>
+            </div>
+            <div class="py-1.5 flex items-center justify-between gap-2">
+              <span class="font-semibold text-amber-300">✊ Palm to Fist (Mid-Close)</span>
+              <span class="font-mono text-slate-300 text-[10px]">Tap Save → Quick Tap Reel Return</span>
+            </div>
+            <div class="pt-1.5 flex items-center justify-between gap-2 text-slate-400">
+              <span>🔼/🔽 Thumb Up/Down Behind</span>
+              <span class="font-mono text-[10px] px-1.5 py-0.5 rounded bg-slate-900 border border-slate-800">Telemetry Only</span>
+            </div>
+          </div>
+        </div>
+
+        <!-- 3. Calibrated Screen Coordinates (Normalized 0..1 from Screen Recording) -->
+        <div class="rounded-2xl bg-slate-950/70 border border-slate-800 p-3.5 space-y-3">
+          <div class="flex items-center justify-between gap-2">
+            <span class="text-[10px] font-bold uppercase tracking-wider text-slate-400">
+              3. Reels Tap &amp; Swipe Calibration
+            </span>
+            <button
+              id="reset-calib-btn"
+              type="button"
+              class="px-2 py-0.5 rounded-md bg-slate-800 hover:bg-slate-700 border border-slate-700 text-[10px] font-mono text-slate-300"
+            >
+              Reset Defaults
+            </button>
+          </div>
+
+          <div class="space-y-2.5 font-mono text-[10px]">
+            <!-- Like X / Y -->
+            <div class="grid grid-cols-2 gap-2.5">
+              <label class="block bg-slate-900/75 p-2 rounded-xl border border-slate-800">
+                <div class="flex justify-between text-slate-300 mb-1">
+                  <span>Like X</span><span id="val-likeX" class="text-pink-300">0.920</span>
+                </div>
+                <input id="inp-likeX" type="range" min="0.80" max="0.98" step="0.005" value="0.920" class="w-full" />
+              </label>
+              <label class="block bg-slate-900/75 p-2 rounded-xl border border-slate-800">
+                <div class="flex justify-between text-slate-300 mb-1">
+                  <span>Like Y</span><span id="val-likeY" class="text-pink-300">0.460</span>
+                </div>
+                <input id="inp-likeY" type="range" min="0.35" max="0.62" step="0.005" value="0.460" class="w-full" />
+              </label>
+            </div>
+
+            <!-- Save X / Y -->
+            <div class="grid grid-cols-2 gap-2.5">
+              <label class="block bg-slate-900/75 p-2 rounded-xl border border-slate-800">
+                <div class="flex justify-between text-slate-300 mb-1">
+                  <span>Save X</span><span id="val-saveX" class="text-amber-300">0.920</span>
+                </div>
+                <input id="inp-saveX" type="range" min="0.80" max="0.98" step="0.005" value="0.920" class="w-full" />
+              </label>
+              <label class="block bg-slate-900/75 p-2 rounded-xl border border-slate-800">
+                <div class="flex justify-between text-slate-300 mb-1">
+                  <span>Save Y</span><span id="val-saveY" class="text-amber-300">0.760</span>
+                </div>
+                <input id="inp-saveY" type="range" min="0.62" max="0.88" step="0.005" value="0.760" class="w-full" />
+              </label>
+            </div>
+
+            <!-- Return Tap Y + Sheet Dismiss Delay -->
+            <div class="grid grid-cols-2 gap-2.5">
+              <label class="block bg-slate-900/75 p-2 rounded-xl border border-slate-800">
+                <div class="flex justify-between text-slate-300 mb-1">
+                  <span>Return Tap Y</span><span id="val-returnY" class="text-amber-300">0.280</span>
+                </div>
+                <input id="inp-returnY" type="range" min="0.15" max="0.42" step="0.005" value="0.280" class="w-full" />
+              </label>
+              <label class="block bg-slate-900/75 p-2 rounded-xl border border-slate-800">
+                <div class="flex justify-between text-slate-300 mb-1">
+                  <span>Return Delay</span><span id="val-returnDelay" class="text-amber-300">175ms</span>
+                </div>
+                <input id="inp-returnDelay" type="range" min="120" max="300" step="5" value="175" class="w-full" />
+              </label>
+            </div>
+
+            <!-- Pause/Unpause Y + Fast Swipe Duration -->
+            <div class="grid grid-cols-2 gap-2.5">
+              <label class="block bg-slate-900/75 p-2 rounded-xl border border-slate-800">
+                <div class="flex justify-between text-slate-300 mb-1">
+                  <span>Pause Tap Y</span><span id="val-pauseY" class="text-sky-300">0.480</span>
+                </div>
+                <input id="inp-pauseY" type="range" min="0.35" max="0.60" step="0.005" value="0.480" class="w-full" />
+              </label>
+              <label class="block bg-slate-900/75 p-2 rounded-xl border border-slate-800">
+                <div class="flex justify-between text-slate-300 mb-1">
+                  <span>Swipe Dur</span><span id="val-swipeMs" class="text-cyan-300">48ms</span>
+                </div>
+                <input id="inp-swipeMs" type="range" min="32" max="90" step="2" value="48" class="w-full" />
+              </label>
+            </div>
+          </div>
+        </div>
+
+        <!-- 4. Live Action Dispatch Telemetry Log -->
+        <div class="rounded-2xl bg-slate-950/70 border border-slate-800 p-3.5 space-y-2">
+          <div class="flex items-center justify-between">
+            <span class="text-[10px] font-bold uppercase tracking-wider text-slate-400">
+              4. Live Accessibility Dispatch Log
+            </span>
+            <button
+              id="clear-action-log-btn"
+              type="button"
+              class="text-[10px] font-mono text-slate-400 hover:text-slate-200"
+            >
+              Clear
+            </button>
+          </div>
+          <div id="action-log-list" class="max-h-36 overflow-y-auto space-y-1 font-mono text-[10px] text-slate-300">
+            <div class="text-slate-500 py-2 text-center">Perform any gesture to verify dispatch payload &amp; latency...</div>
+          </div>
+        </div>
+
+      </div>
+    </section>
+
+    <!-- =========================================================================
+         BOTTOM FLOATING HINT PILL (Shown ONLY in foreground when 0 or 2+ hands visible)
+         ========================================================================= -->
+    <div
+      id="bottom-status-pill"
+      class="hidden absolute bottom-4 left-1/2 -translate-x-1/2 z-20 hud-frosted border border-slate-700/75 rounded-full px-4 py-1.5 text-[11px] text-slate-300 flex items-center gap-2 pointer-events-none max-w-[92vw]"
+    >
+      <span id="bottom-pill-dot" class="w-2 h-2 rounded-full bg-amber-400 shrink-0"></span>
+      <span id="bottom-pill-text" class="truncate">Raise 1 hand for telemetry • Flick, Thumb_Up, Victory, or Palm-to-Fist for Reels</span>
+    </div>
+
+    <!-- =========================================================================
+         ZERO-HANG INITIALIZATION / DIAGNOSTIC MODAL OVERLAY
+         ========================================================================= -->
+    <div
+      id="boot-modal"
+      class="absolute inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/92 transition-opacity duration-300"
+    >
+      <div class="max-w-md w-full rounded-3xl modal-frosted border border-slate-800 p-6 sm:p-7 text-center space-y-5">
+        <div class="mx-auto w-16 h-16 rounded-2xl bg-sky-500/10 border border-sky-400/30 flex items-center justify-center relative">
+          <svg class="w-8 h-8 text-sky-400" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M18 11V6a2 2 0 0 0-2-2v0a2 2 0 0 0-2 2v0" />
+            <path d="M14 10V4a2 2 0 0 0-2-2v0a2 2 0 0 0-2 2v2" />
+            <path d="M10 10.5V6a2 2 0 0 0-2-2v0a2 2 0 0 0-2 2v8" />
+            <path d="M18 8a2 2 0 1 1 4 0v6a8 8 0 0 1-8 8h-2c-2.8 0-4.5-.86-5.99-2.34l-3.6-3.6a2 2 0 0 1 2.83-2.82L7 15" />
+            <circle cx="12" cy="14" r="1" fill="currentColor" />
+          </svg>
+          <span id="boot-spinner" class="absolute -inset-1 rounded-2xl border-2 border-sky-400/35 border-t-sky-400 animate-spin"></span>
+        </div>
+
+        <div class="space-y-1.5">
+          <h2 id="boot-title" class="text-lg sm:text-xl font-bold text-white tracking-tight">
+            Initializing Low-Latency Vision
+          </h2>
+          <p id="boot-subtitle" class="text-xs sm:text-sm text-slate-400 leading-relaxed">
+            Loading MediaPipe WASM, <code class="text-sky-300 font-mono">gesture_recognizer.task</code> &amp; 480×360 high-FPS front stream...
+          </p>
+        </div>
+
+        <div class="text-left bg-slate-900/85 border border-slate-800 rounded-2xl p-3.5 space-y-2.5 text-xs font-mono">
+          <div id="boot-step-1" class="flex items-center justify-between gap-2 text-sky-300">
+            <span class="truncate">1. @mediapipe/tasks-vision WASM</span>
+            <span class="step-badge shrink-0">STARTING...</span>
+          </div>
+          <div id="boot-step-2" class="flex items-center justify-between gap-2 text-slate-500">
+            <span class="truncate">2. gesture_recognizer.task (GPU/CPU)</span>
+            <span class="step-badge shrink-0">PENDING</span>
+          </div>
+          <div id="boot-step-3" class="flex items-center justify-between gap-2 text-slate-500">
+            <span class="truncate">3. Low-Latency Front Cam (480×360)</span>
+            <span class="step-badge shrink-0">PENDING</span>
+          </div>
+        </div>
+
+        <div
+          id="boot-error-box"
+          class="hidden text-left rounded-2xl bg-rose-950/70 border border-rose-500/45 p-3.5 text-xs text-rose-200 space-y-1.5 max-h-40 overflow-y-auto"
+        >
+          <div class="font-bold text-rose-300 uppercase tracking-wider text-[10px]">Diagnostic Notice</div>
+          <p id="boot-error-msg" class="font-mono text-[11px] leading-relaxed break-words"></p>
+        </div>
+
+        <button
+          id="boot-action-btn"
+          type="button"
+          class="hidden w-full py-3 px-5 rounded-2xl bg-gradient-to-r from-sky-500 to-cyan-400 hover:from-sky-400 hover:to-cyan-300 text-slate-950 font-bold text-sm shadow-lg shadow-sky-500/25 transition-all active:scale-[0.99]"
+        >
+          Retry Initialization
+        </button>
+      </div>
+    </div>
+
+  </main>
+
+  <!-- =========================================================================
+       APPLICATION SCRIPT
+       ZERO top-level static remote ES imports! Multi-CDN dynamic import +
+       Non-throttled 50Hz Web Worker background loop + Android Accessibility Bridge.
+       ========================================================================= -->
+  <script>
+    (function () {
+      "use strict";
+
+      // -----------------------------------------------------------------------
+      // 0. GLOBAL ERROR TRAPS & PWA MANIFEST / SERVICE WORKER REGISTRATION
+      // -----------------------------------------------------------------------
+      const bootModal = document.getElementById("boot-modal");
+      const bootSpinner = document.getElementById("boot-spinner");
+      const bootTitle = document.getElementById("boot-title");
+      const bootSubtitle = document.getElementById("boot-subtitle");
+      const bootStep1 = document.getElementById("boot-step-1");
+      const bootStep2 = document.getElementById("boot-step-2");
+      const bootStep3 = document.getElementById("boot-step-3");
+      const bootErrorBox = document.getElementById("boot-error-box");
+      const bootErrorMsg = document.getElementById("boot-error-msg");
+      const bootActionBtn = document.getElementById("boot-action-btn");
+
+      let appRunning = false;
+
+      function surfaceFatalBootError(titleText, detailText, buttonLabel, onAction) {
+        bootModal.classList.remove("hidden", "opacity-0", "pointer-events-none");
+        bootSpinner.classList.add("hidden");
+        bootTitle.textContent = titleText || "Initialization Issue";
+        bootSubtitle.textContent = "Review the diagnostic details below and tap to continue.";
+        bootErrorBox.classList.remove("hidden");
+        bootErrorMsg.textContent = detailText || "Unknown runtime error.";
+        bootActionBtn.textContent = buttonLabel || "Retry Initialization";
+        bootActionBtn.classList.remove("hidden");
+        bootActionBtn.onclick = onAction || (() => bootApp());
+      }
+
+      window.addEventListener("error", function (event) {
+        if (!appRunning) {
+          const msg = event?.error?.message || event?.message || String(event);
+          surfaceFatalBootError("Runtime Error During Boot", msg, "Retry Initialization", () => bootApp());
+        }
+      });
+
+      window.addEventListener("unhandledrejection", function (event) {
+        if (!appRunning) {
+          const reason = event?.reason?.message || String(event?.reason || "Unhandled Promise Rejection");
+          surfaceFatalBootError("Async Initialization Error", reason, "Retry Initialization", () => bootApp());
+        }
+      });
+
+      function setupGitHubPwaManifestAndSw() {
+        try {
+          const iconSvg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 192 192"><rect width="192" height="192" rx="42" fill="#020617"/><circle cx="96" cy="96" r="64" fill="none" stroke="#22d3ee" stroke-width="8"/><path d="M96 50v52m-24-22v30m48-24v28M72 118c0 16 12 26 24 26s24-10 24-26" stroke="#34d399" stroke-width="10" stroke-linecap="round" fill="none"/></svg>`;
+          const iconUrl = "data:image/svg+xml," + encodeURIComponent(iconSvg);
+
+          const manifestObj = {
+            name: "Reels Gesture AI Controller",
+            short_name: "ReelsAI",
+            description: "Low-latency MediaPipe Hand Telemetry & Instagram Reels Android Accessibility Controller",
+            start_url: "./",
+            scope: "./",
+            display: "standalone",
+            orientation: "portrait",
+            background_color: "#020617",
+            theme_color: "#020617",
+            icons: [
+              { src: iconUrl, sizes: "192x192", type: "image/svg+xml", purpose: "any maskable" },
+              { src: iconUrl, sizes: "512x512", type: "image/svg+xml", purpose: "any maskable" }
+            ]
+          };
+
+          const blob = new Blob([JSON.stringify(manifestObj)], { type: "application/manifest+json" });
+          const manifestLink = document.createElement("link");
+          manifestLink.rel = "manifest";
+          manifestLink.href = URL.createObjectURL(blob);
+          document.head.appendChild(manifestLink);
+
+          // Safely attempt Service Worker registration on GitHub Pages / HTTPS (silently ignored in sandboxed previews)
+          if ("serviceWorker" in navigator && (location.protocol === "https:" || location.hostname === "localhost")) {
+            navigator.serviceWorker.register("./sw.js").catch(() => {});
+          }
+        } catch (_) {}
+      }
+      setupGitHubPwaManifestAndSw();
+
+      // Capture PWA Install Prompt when hosted on GitHub Pages
+      let deferredInstallPrompt = null;
+      const pwaInstallBtn = document.getElementById("pwa-install-btn");
+      window.addEventListener("beforeinstallprompt", (e) => {
+        e.preventDefault();
+        deferredInstallPrompt = e;
+        pwaInstallBtn.classList.remove("hidden");
+      });
+      pwaInstallBtn.addEventListener("click", async () => {
+        if (!deferredInstallPrompt) return;
+        deferredInstallPrompt.prompt();
+        await deferredInstallPrompt.userChoice.catch(() => {});
+        deferredInstallPrompt = null;
+        pwaInstallBtn.classList.add("hidden");
+      });
+
+      function setStepUI(stepEl, statusText, state) {
+        const badge = stepEl.querySelector(".step-badge");
+        if (badge) badge.textContent = statusText;
+        if (state === "active") {
+          stepEl.className = "flex items-center justify-between gap-2 text-sky-300 font-semibold";
+        } else if (state === "done") {
+          stepEl.className = "flex items-center justify-between gap-2 text-emerald-400";
+        } else if (state === "warn") {
+          stepEl.className = "flex items-center justify-between gap-2 text-amber-300";
+        } else if (state === "error") {
+          stepEl.className = "flex items-center justify-between gap-2 text-rose-400 font-semibold";
+        } else {
+          stepEl.className = "flex items-center justify-between gap-2 text-slate-500";
+        }
+      }
+
+      function withTimeout(promise, ms, label) {
+        let timerId = null;
+        const timeoutPromise = new Promise((_, reject) => {
+          timerId = window.setTimeout(() => {
+            reject(new Error(`${label} timed out after ${(ms / 1000).toFixed(1)}s`));
+          }, ms);
+        });
+        return Promise.race([promise, timeoutPromise]).finally(() => {
+          if (timerId !== null) window.clearTimeout(timerId);
+        });
+      }
+
+      // -----------------------------------------------------------------------
+      // 1. CALIBRATED INSTAGRAM REELS COORDINATES & PERSISTENT SETTINGS
+      //    Extracted directly from user's screen recording (1080x2340 Reels UI):
+      //    - Heart/Like: (0.920, 0.460)
+      //    - Bookmark/Save: (0.920, 0.760)
+      //    - Return tap on shrunk upper Reel preview above "Add to collection" sheet: (0.540, 0.280) after 175ms
+      //    - Center Play/Pause tap: (0.500, 0.480)
+      //    - Fast vertical Reel fling swipes: 48ms duration
+      // -----------------------------------------------------------------------
+      const DEFAULT_REELS_CALIB = {
+        likeX: 0.920,
+        likeY: 0.460,
+        saveX: 0.920,
+        saveY: 0.760,
+        returnX: 0.540,
+        returnY: 0.280,
+        returnDelayMs: 175,
+        pauseX: 0.500,
+        pauseY: 0.480,
+        swipeDurationMs: 48,
+        bgKeepAlive: true
+      };
+
+      const STORAGE_KEY_CALIB = "reels_gesture_ai_calib_v1";
+      let reelsCalib = { ...DEFAULT_REELS_CALIB };
+
+      try {
+        const savedRaw = localStorage.getItem(STORAGE_KEY_CALIB);
+        if (savedRaw) {
+          const parsed = JSON.parse(savedRaw);
+          reelsCalib = { ...DEFAULT_REELS_CALIB, ...parsed };
+        }
+      } catch (_) {}
+
+      function saveCalibToStorage() {
+        try {
+          localStorage.setItem(STORAGE_KEY_CALIB, JSON.stringify(reelsCalib));
+        } catch (_) {}
+      }
+
+      // -----------------------------------------------------------------------
+      // 2. ULTRA-LOW-LATENCY ANDROID ACCESSIBILITY DISPATCHER
+      //    Supports:
+      //    1. Native APK WebView JS Interface (`window.ReelsBridge` / `window.Android`) -> <0.5ms
+      //    2. Localhost Companion Accessibility WebSocket (`ws://127.0.0.1:8765`) -> <2ms
+      //    3. Fast HTTP Local Beacon (`http://127.0.0.1:8766/action`) fallback
+      // -----------------------------------------------------------------------
+      const bridgePillDot = document.getElementById("bridge-pill-dot");
+      const drawerBridgeBadge = document.getElementById("drawer-bridge-badge");
+      const drawerChannelName = document.getElementById("drawer-channel-name");
+      const drawerAccStatus = document.getElementById("drawer-acc-status");
+      const actionLogList = document.getElementById("action-log-list");
+
+      const ReelsAccessibilityDispatcher = (function () {
+        let ws = null;
+        let wsConnected = false;
+        let reconnectTimer = null;
+        let seqCounter = 0;
+
+        function getNativeBridge() {
+          if (window.ReelsBridge && typeof window.ReelsBridge.performAction === "function") {
+            return { api: window.ReelsBridge, name: "Native APK (ReelsBridge)" };
+          }
+          if (window.Android && typeof window.Android.performAction === "function") {
+            return { api: window.Android, name: "Native APK (Android)" };
+          }
+          if (window.AccessibilityBridge && typeof window.AccessibilityBridge.performAction === "function") {
+            return { api: window.AccessibilityBridge, name: "Native APK (AccessibilityBridge)" };
+          }
+          return null;
+        }
+
+        function refreshBridgeStatusUI() {
+          const native = getNativeBridge();
+          if (native) {
+            bridgePillDot.className = "w-1.5 h-1.5 rounded-full bg-emerald-400";
+            drawerBridgeBadge.textContent = "NATIVE <0.5ms";
+            drawerBridgeBadge.className = "px-2 py-0.5 rounded-md text-[10px] font-mono font-semibold bg-emerald-500/20 text-emerald-300 border border-emerald-400/45";
+            drawerChannelName.textContent = native.name;
+
+            let accEnabled = true;
+            try {
+              if (typeof native.api.isAccessibilityEnabled === "function") {
+                accEnabled = Boolean(native.api.isAccessibilityEnabled());
+              }
+            } catch (_) {}
+            drawerAccStatus.textContent = accEnabled ? "ENABLED (ACTIVE)" : "TAP SETTINGS TO ENABLE";
+            drawerAccStatus.className = accEnabled
+              ? "text-emerald-300 font-semibold truncate mt-0.5"
+              : "text-amber-300 font-semibold truncate mt-0.5";
+            return;
+          }
+
+          if (wsConnected) {
+            bridgePillDot.className = "w-1.5 h-1.5 rounded-full bg-emerald-400";
+            drawerBridgeBadge.textContent = "WS :8765 <2ms";
+            drawerBridgeBadge.className = "px-2 py-0.5 rounded-md text-[10px] font-mono font-semibold bg-emerald-500/20 text-emerald-300 border border-emerald-400/45";
+            drawerChannelName.textContent = "Localhost WS (127.0.0.1:8765)";
+            drawerAccStatus.textContent = "CONNECTED";
+            drawerAccStatus.className = "text-emerald-300 font-semibold truncate mt-0.5";
+            return;
+          }
+
+          bridgePillDot.className = "w-1.5 h-1.5 rounded-full bg-amber-400";
+          drawerBridgeBadge.textContent = "FOREGROUND / BEACON";
+          drawerBridgeBadge.className = "px-2 py-0.5 rounded-md text-[10px] font-mono font-semibold bg-amber-500/15 text-amber-300 border border-amber-400/35";
+          drawerChannelName.textContent = "PWA Ready (Awaiting Android Host)";
+          drawerAccStatus.textContent = "Standby (:8765 / Native)";
+          drawerAccStatus.className = "text-slate-400 font-semibold truncate mt-0.5";
+        }
+
+        function connectLocalWebSocket(manualTrigger) {
+          if (getNativeBridge()) {
+            refreshBridgeStatusUI();
+            return;
+          }
+          if (ws && (ws.readyState === WebSocket.OPEN || ws.readyState === WebSocket.CONNECTING)) {
+            if (!manualTrigger) return;
+            try { ws.close(); } catch (_) {}
+          }
+
+          try {
+            ws = new WebSocket("ws://127.0.0.1:8765");
+            ws.onopen = () => {
+              wsConnected = true;
+              refreshBridgeStatusUI();
+              try {
+                ws.send(JSON.stringify({ type: "HELLO", client: "ReelsGesturePWA", ts: Date.now() }));
+              } catch (_) {}
+            };
+            ws.onclose = () => {
+              wsConnected = false;
+              refreshBridgeStatusUI();
+              scheduleReconnect();
+            };
+            ws.onerror = () => {
+              wsConnected = false;
+              refreshBridgeStatusUI();
+            };
+          } catch (_) {
+            wsConnected = false;
+            refreshBridgeStatusUI();
+            scheduleReconnect();
+          }
+        }
+
+        function scheduleReconnect() {
+          if (reconnectTimer !== null) return;
+          reconnectTimer = window.setTimeout(() => {
+            reconnectTimer = null;
+            if (!getNativeBridge() && !wsConnected) {
+              connectLocalWebSocket(false);
+            }
+          }, 4500);
+        }
+
+        function buildActionCommand(actionType, gestureKey, handLabel, infMs) {
+          seqCounter += 1;
+          const base = {
+            seq: seqCounter,
+            targetPkg: "com.instagram.android",
+            action: actionType,
+            gesture: gestureKey,
+            hand: handLabel,
+            infMs: Number(infMs.toFixed(1)),
+            ts: Date.now()
+          };
+
+          switch (actionType) {
+            case "SCROLL_OLD_UP":
+              // Flick Down -> Swipe DOWN on screen (0.50, 0.25) -> (0.50, 0.78) to scroll 1 Reel UP (Old/Previous)
+              return {
+                ...base,
+                primitive: "SWIPE",
+                startX: 0.500,
+                startY: 0.250,
+                endX: 0.500,
+                endY: 0.780,
+                durationMs: reelsCalib.swipeDurationMs
+              };
+
+            case "SCROLL_NEW_DOWN":
+              // Flick Up -> Swipe UP on screen (0.50, 0.76) -> (0.50, 0.23) to scroll 1 Reel DOWN (New/Next)
+              return {
+                ...base,
+                primitive: "SWIPE",
+                startX: 0.500,
+                startY: 0.760,
+                endX: 0.500,
+                endY: 0.230,
+                durationMs: reelsCalib.swipeDurationMs
+              };
+
+            case "LIKE_REEL":
+              return {
+                ...base,
+                primitive: "TAP",
+                nodeHint: "like",
+                x: reelsCalib.likeX,
+                y: reelsCalib.likeY,
+                durationMs: 30
+              };
+
+            case "TOGGLE_PLAY_PAUSE":
+              return {
+                ...base,
+                primitive: "TAP",
+                x: reelsCalib.pauseX,
+                y: reelsCalib.pauseY,
+                durationMs: 35
+              };
+
+            case "SAVE_AND_RETURN":
+              // Step 1: Tap Save bookmark -> Step 2: after 175ms, quickly tap shrunk upper Reel preview to dismiss sheet
+              return {
+                ...base,
+                primitive: "SEQUENCE",
+                steps: [
+                  {
+                    primitive: "TAP",
+                    nodeHint: "save",
+                    x: reelsCalib.saveX,
+                    y: reelsCalib.saveY,
+                    durationMs: 30,
+                    delayBeforeMs: 0
+                  },
+                  {
+                    primitive: "TAP",
+                    x: reelsCalib.returnX,
+                    y: reelsCalib.returnY,
+                    durationMs: 35,
+                    delayBeforeMs: reelsCalib.returnDelayMs
+                  }
+                ]
+              };
+
+            default:
+              return base;
+          }
+        }
+
+        function appendActionLog(cmd, transportTag) {
+          // Only update DOM log if foregrounded so background mode stays 100% zero-DOM
+          if (document.hidden) return;
+          if (actionLogList.firstElementChild && actionLogList.firstElementChild.classList.contains("text-slate-500")) {
+            actionLogList.innerHTML = "";
+          }
+          const row = document.createElement("div");
+          row.className = "px-2.5 py-1.5 rounded-lg bg-slate-900/90 border border-slate-800 flex items-center justify-between gap-2";
+          const timeStr = new Date(cmd.ts).toLocaleTimeString([], { hour12: false, minute: "2-digit", second: "2-digit" });
+          row.innerHTML = `
+            <span class="truncate"><strong class="text-sky-300">${cmd.action}</strong> <span class="text-slate-500">(${cmd.hand})</span></span>
+            <span class="shrink-0 text-emerald-300">${cmd.infMs}ms • ${transportTag} • ${timeStr}</span>
+          `;
+          actionLogList.prepend(row);
+          while (actionLogList.children.length > 18) {
+            actionLogList.removeChild(actionLogList.lastElementChild);
+          }
+        }
+
+        function dispatchReelsAction(actionType, gestureKey, handLabel, infMs) {
+          if (!actionType) return null;
+          const cmd = buildActionCommand(actionType, gestureKey, handLabel, infMs);
+          const jsonPayload = JSON.stringify(cmd);
+
+          // Priority 1: Native Android WebView JS Interface (<0.5ms synchronous JNI call)
+          const native = getNativeBridge();
+          if (native) {
+            try {
+              native.api.performAction(jsonPayload);
+              appendActionLog(cmd, "JNI");
+              return cmd;
+            } catch (e) {
+              console.warn("Native bridge performAction error:", e);
+            }
+          }
+
+          // Priority 2: Localhost WebSocket (:8765, <2ms)
+          if (wsConnected && ws && ws.readyState === WebSocket.OPEN) {
+            try {
+              ws.send(jsonPayload);
+              appendActionLog(cmd, "WS");
+              return cmd;
+            } catch (_) {}
+          }
+
+          // Priority 3: Fast non-blocking HTTP Beacon to 127.0.0.1:8766 (only when not on remote HTTPS mixed-content block, or fire-and-forget)
+          try {
+            fetch("http://127.0.0.1:8766/action", {
+              method: "POST",
+              mode: "no-cors",
+              keepalive: true,
+              body: jsonPayload
+            }).catch(() => {});
+          } catch (_) {}
+
+          appendActionLog(cmd, "SIM/HTTP");
+          return cmd;
+        }
+
+        function openAndroidAccessibilitySettings() {
+          const native = getNativeBridge();
+          if (native && typeof native.api.openAccessibilitySettings === "function") {
+            try {
+              native.api.openAccessibilitySettings();
+              return;
+            } catch (_) {}
+          }
+          if (wsConnected && ws && ws.readyState === WebSocket.OPEN) {
+            try {
+              ws.send(JSON.stringify({ action: "OPEN_ACCESSIBILITY_SETTINGS", ts: Date.now() }));
+              return;
+            } catch (_) {}
+          }
+          // Android Intent URI fallback for Chrome / Standalone PWA on Android
+          try {
+            window.location.href = "intent:#Intent;action=android.settings.ACCESSIBILITY_SETTINGS;end";
+          } catch (_) {}
+        }
+
+        connectLocalWebSocket(false);
+        window.setInterval(refreshBridgeStatusUI, 3000);
+
+        return {
+          dispatchReelsAction,
+          connectLocalWebSocket,
+          openAndroidAccessibilitySettings,
+          refreshBridgeStatusUI
+        };
+      })();
+
+      // -----------------------------------------------------------------------
+      // 3. ANATOMICAL CONSTANTS, GESTURE DEFINITIONS & VISUAL CONFIG
+      // -----------------------------------------------------------------------
+      const LANDMARK_NAMES = [
+        "WRIST",
+        "THUMB_CMC",
+        "THUMB_MCP",
+        "THUMB_IP",
+        "THUMB_TIP",
+        "INDEX_FINGER_MCP",
+        "INDEX_FINGER_PIP",
+        "INDEX_FINGER_DIP",
+        "INDEX_FINGER_TIP",
+        "MIDDLE_FINGER_MCP",
+        "MIDDLE_FINGER_PIP",
+        "MIDDLE_FINGER_DIP",
+        "MIDDLE_FINGER_TIP",
+        "RING_FINGER_MCP",
+        "RING_FINGER_PIP",
+        "RING_FINGER_DIP",
+        "RING_FINGER_TIP",
+        "PINKY_MCP",
+        "PINKY_PIP",
+        "PINKY_DIP",
+        "PINKY_TIP"
+      ];
+
+      const PALM_WEB_CONNECTIONS = [
+        [0, 1], [0, 5], [5, 9], [9, 13], [13, 17], [0, 17]
+      ];
+      const FINGER_BONE_CONNECTIONS = [
+        [1, 2], [2, 3], [3, 4],
+        [5, 6], [6, 7], [7, 8],
+        [9, 10], [10, 11], [11, 12],
+        [13, 14], [14, 15], [15, 16],
+        [17, 18], [18, 19], [19, 20]
+      ];
+
+      const HAND_NEON_PALETTES = [
+        { bone: "#22d3ee", palm: "#0284c7", joint: "#f8fafc", tip: "#34d399", glow: "rgba(34, 211, 238, 0.65)", fill: "rgba(34, 211, 238, 0.09)" },
+        { bone: "#34d399", palm: "#059669", joint: "#ecfdf5", tip: "#38bdf8", glow: "rgba(52, 211, 153, 0.65)", fill: "rgba(52, 211, 153, 0.09)" },
+        { bone: "#fbbf24", palm: "#d97706", joint: "#fffbeb", tip: "#f472b6", glow: "rgba(251, 191, 36, 0.65)", fill: "rgba(251, 191, 36, 0.09)" },
+        { bone: "#e879f9", palm: "#c026d3", joint: "#fdf4ff", tip: "#fde047", glow: "rgba(232, 121, 249, 0.65)", fill: "rgba(232, 121, 249, 0.09)" }
+      ];
+
+      const STATIC_GESTURE_ICONS = {
+        None: "🖐️",
+        Closed_Fist: "✊",
+        Open_Palm: "✋",
+        Pointing_Up: "☝️",
+        Thumb_Down: "👎",
+        Thumb_Up: "👍",
+        Victory: "✌️",
+        ILoveYou: "🤟"
+      };
+
+      const GESTURE_EVENT_CONFIG = {
+        POINTER_FLICK_DOWN: {
+          label: "POINTER FLICK DOWN",
+          reelsAction: "SCROLL_OLD_UP",
+          reelsDesc: "REELS: SCROLL 1 UP (OLD REEL)",
+          icon: "👇",
+          ringColor: "#22d3ee",
+          borderClass: "border-cyan-400/85",
+          badgeClass: "bg-cyan-500/20 text-cyan-200 border-cyan-400/45",
+          titleClass: "text-cyan-200",
+          barClass: "from-cyan-400 via-sky-400 to-blue-500",
+          shadow: "0 20px 44px -10px rgba(34, 211, 238, 0.55)"
+        },
+        POINTER_FLICK_UP: {
+          label: "POINTER FLICK UP",
+          reelsAction: "SCROLL_NEW_DOWN",
+          reelsDesc: "REELS: SCROLL 1 DOWN (NEW REEL)",
+          icon: "☝️",
+          ringColor: "#34d399",
+          borderClass: "border-emerald-400/85",
+          badgeClass: "bg-emerald-500/20 text-emerald-200 border-emerald-400/45",
+          titleClass: "text-emerald-200",
+          barClass: "from-emerald-400 via-teal-300 to-cyan-400",
+          shadow: "0 20px 44px -10px rgba(52, 211, 153, 0.55)"
+        },
+        MP_THUMB_UP: {
+          label: "THUMB_UP (DEFAULT PACK)",
+          reelsAction: "LIKE_REEL",
+          reelsDesc: "REELS: TAP LIKE HEART ❤️",
+          icon: "👍",
+          ringColor: "#f472b6",
+          borderClass: "border-pink-400/85",
+          badgeClass: "bg-pink-500/20 text-pink-200 border-pink-400/45",
+          titleClass: "text-pink-200",
+          barClass: "from-pink-400 via-rose-400 to-amber-400",
+          shadow: "0 20px 44px -10px rgba(244, 114, 182, 0.55)"
+        },
+        MP_VICTORY: {
+          label: "VICTORY (DEFAULT PACK)",
+          reelsAction: "TOGGLE_PLAY_PAUSE",
+          reelsDesc: "REELS: PAUSE / UNPAUSE ⏯️",
+          icon: "✌️",
+          ringColor: "#38bdf8",
+          borderClass: "border-sky-400/85",
+          badgeClass: "bg-sky-500/20 text-sky-200 border-sky-400/45",
+          titleClass: "text-sky-200",
+          barClass: "from-sky-400 via-cyan-300 to-indigo-400",
+          shadow: "0 20px 44px -10px rgba(56, 189, 248, 0.55)"
+        },
+        PALM_TO_FIST: {
+          label: "PALM TO FIST (MID-CLOSE)",
+          reelsAction: "SAVE_AND_RETURN",
+          reelsDesc: "REELS: SAVE 🔖 + QUICK TAP RETURN",
+          icon: "✊",
+          ringColor: "#fbbf24",
+          borderClass: "border-amber-400/85",
+          badgeClass: "bg-amber-500/20 text-amber-200 border-amber-400/45",
+          titleClass: "text-amber-200",
+          barClass: "from-amber-400 via-orange-400 to-rose-400",
+          shadow: "0 20px 44px -10px rgba(251, 191, 36, 0.55)"
+        },
+        THUMB_UP_BEHIND: {
+          label: "THUMB UP · BEHIND FINGERS",
+          reelsAction: null,
+          reelsDesc: "TELEMETRY GESTURE ONLY",
+          icon: "🔼",
+          ringColor: "#a78bfa",
+          borderClass: "border-violet-400/80",
+          badgeClass: "bg-violet-500/20 text-violet-200 border-violet-400/45",
+          titleClass: "text-violet-200",
+          barClass: "from-violet-400 via-fuchsia-400 to-pink-400",
+          shadow: "0 20px 44px -10px rgba(167, 139, 250, 0.50)"
+        },
+        THUMB_DOWN_BEHIND: {
+          label: "THUMB DOWN · BEHIND FINGERS",
+          reelsAction: null,
+          reelsDesc: "TELEMETRY GESTURE ONLY",
+          icon: "🔽",
+          ringColor: "#fb7185",
+          borderClass: "border-rose-400/80",
+          badgeClass: "bg-rose-500/20 text-rose-200 border-rose-400/45",
+          titleClass: "text-rose-200",
+          barClass: "from-rose-400 via-pink-400 to-orange-400",
+          shadow: "0 20px 44px -10px rgba(251, 113, 133, 0.50)"
+        }
+      };
+
+      // -----------------------------------------------------------------------
+      // 4. DOM REFERENCES & RUNTIME STATE
+      // -----------------------------------------------------------------------
+      const videoEl = document.getElementById("webcam");
+      const canvasEl = document.getElementById("bone-canvas");
+      const ctx = canvasEl.getContext("2d");
+      const gestureAlertContainer = document.getElementById("gesture-alert-container");
+
+      const topRightPill = document.getElementById("top-right-pill");
+      const pillHandCount = document.getElementById("pill-hand-count");
+      const pillInfMs = document.getElementById("pill-inf-ms");
+      const pillEventCount = document.getElementById("pill-event-count");
+      const pillFps = document.getElementById("pill-fps");
+      const toggleJointIdsBtn = document.getElementById("toggle-joint-ids-btn");
+      const jointIdsStatus = document.getElementById("joint-ids-status");
+
+      const openReelsDrawerBtn = document.getElementById("open-reels-drawer-btn");
+      const closeReelsDrawerBtn = document.getElementById("close-reels-drawer-btn");
+      const reelsDrawer = document.getElementById("reels-drawer");
+
+      const telemetryHud = document.getElementById("telemetry-hud");
+      const hudLatencyReadout = document.getElementById("hud-latency-readout");
+      const delegateBadge = document.getElementById("delegate-badge");
+      const toggleCompactBtn = document.getElementById("toggle-compact-btn");
+      const landmarksSection = document.getElementById("landmarks-section");
+
+      const hudGestureIcon = document.getElementById("hud-gesture-icon");
+      const hudGestureName = document.getElementById("hud-gesture-name");
+      const hudGestureScore = document.getElementById("hud-gesture-score");
+      const hudGestureBar = document.getElementById("hud-gesture-bar");
+
+      const hudHandIdx = document.getElementById("hud-hand-idx");
+      const hudHandName = document.getElementById("hud-hand-name");
+      const hudHandScore = document.getElementById("hud-hand-score");
+      const hudHandBar = document.getElementById("hud-hand-bar");
+
+      const hudPinchBadge = document.getElementById("hud-pinch-badge");
+      const hudWristNorm = document.getElementById("hud-wrist-norm");
+      const hudBbox = document.getElementById("hud-bbox");
+      const hudPinchDist = document.getElementById("hud-pinch-dist");
+      const hudRollSpread = document.getElementById("hud-roll-spread");
+
+      const fingerPills = {
+        thumb: document.getElementById("fstate-thm"),
+        index: document.getElementById("fstate-idx"),
+        middle: document.getElementById("fstate-mid"),
+        ring: document.getElementById("fstate-rng"),
+        pinky: document.getElementById("fstate-pnk")
+      };
+
+      const coordModeCaption = document.getElementById("coord-mode-caption");
+      const landmarksThead = document.getElementById("landmarks-thead");
+      const landmarksTbody = document.getElementById("landmarks-tbody");
+      const coordTabBtns = document.querySelectorAll(".coord-tab-btn");
+
+      const bottomStatusPill = document.getElementById("bottom-status-pill");
+      const bottomPillDot = document.getElementById("bottom-pill-dot");
+      const bottomPillText = document.getElementById("bottom-pill-text");
+
+      let gestureRecognizer = null;
+      let activeDelegate = "GPU";
+      let currentNumHandsOption = 4;
+      let showJointIds = true;
+      let isCompactTelemetry = false;
+      let coordTabMode = "both";
+      let landmarkRowDomRefs = [];
+
+      let lastVideoTime = -1;
+      let lastInferenceLatencyMs = 0;
+      let lastInferencePerfNow = 0;
+      let inferenceBusy = false;
+
+      let fpsFrames = 0;
+      let fpsLastTick = performance.now();
+
+      const handTrackers = [];
+      const activeCanvasFlashes = [];
+      let nextTrackerUid = 1;
+      let dynamicEventCounter = 0;
+
+      // -----------------------------------------------------------------------
+      // 5. NON-THROTTLED 50Hz BACKGROUND WEB WORKER PUMP
+      //    Keeps pumping inference every 20ms when document.hidden === true
+      //    inside an Android WebView / Background PWA shell with ZERO UI work!
+      // -----------------------------------------------------------------------
+      let bgWorker = null;
+
+      function initBackgroundWorkerTicker() {
+        try {
+          const workerCode = `
+            let timer = null;
+            self.onmessage = function(e) {
+              if (e.data === 'START') {
+                if (timer !== null) clearInterval(timer);
+                timer = setInterval(() => self.postMessage('TICK'), 20);
+              } else if (e.data === 'STOP') {
+                if (timer !== null) {
+                  clearInterval(timer);
+                  timer = null;
+                }
+              }
+            };
+          `;
+          const blob = new Blob([workerCode], { type: "application/javascript" });
+          bgWorker = new Worker(URL.createObjectURL(blob));
+          bgWorker.onmessage = () => {
+            if (appRunning && document.hidden && reelsCalib.bgKeepAlive) {
+              runInferenceTick(performance.now(), true);
+            }
+          };
+        } catch (err) {
+          console.warn("Inline Worker unavailable, falling back to setInterval:", err);
+        }
+      }
+      initBackgroundWorkerTicker();
+
+      function syncVisibilityAndStealthMode() {
+        if (!gestureRecognizer) return;
+
+        if (document.hidden) {
+          // ENTER ZERO-UI BACKGROUND STEALTH MODE:
+          // 1. Clear any foreground alerts/flashes immediately
+          gestureAlertContainer.innerHTML = "";
+          activeCanvasFlashes.length = 0;
+
+          // 2. Drop numHands to 1 for ~6-10ms minimum single-hand inference latency
+          if (currentNumHandsOption !== 1) {
+            try {
+              gestureRecognizer.setOptions({ numHands: 1 });
+              currentNumHandsOption = 1;
+            } catch (_) {}
+          }
+
+          // 3. Start 50Hz Worker pump & ensure video stays playing
+          if (reelsCalib.bgKeepAlive) {
+            if (bgWorker) bgWorker.postMessage("START");
+            if (videoEl.paused) {
+              videoEl.play().catch(() => {});
+            }
+          }
+        } else {
+          // RESTORE FOREGROUND TELEMETRY & 4-HAND BONE CASTING MODE:
+          if (bgWorker) bgWorker.postMessage("STOP");
+          if (currentNumHandsOption !== 4) {
+            try {
+              gestureRecognizer.setOptions({ numHands: 4 });
+              currentNumHandsOption = 4;
+            } catch (_) {}
+          }
+          if (videoEl.paused && videoEl.srcObject) {
+            videoEl.play().catch(() => {});
+          }
+        }
+      }
+
+      document.addEventListener("visibilitychange", syncVisibilityAndStealthMode);
+
+      // -----------------------------------------------------------------------
+      // 6. FAST GEOMETRIC & KINEMATIC HELPERS
+      // -----------------------------------------------------------------------
+      function fmtSigned(val, digits) {
+        const n = Number(val) || 0;
+        const fixed = Math.abs(n).toFixed(digits);
+        return (n >= 0 ? "+" : "-") + fixed;
+      }
+
+      function dist2D(a, b) {
+        return Math.hypot(a.x - b.x, a.y - b.y);
+      }
+
+      function dist3D(a, b) {
+        return Math.hypot(a.x - b.x, a.y - b.y, (a.z || 0) - (b.z || 0));
+      }
+
+      function jointAngleDeg(a, b, c) {
+        const v1x = a.x - b.x, v1y = a.y - b.y, v1z = (a.z || 0) - (b.z || 0);
+        const v2x = c.x - b.x, v2y = c.y - b.y, v2z = (c.z || 0) - (b.z || 0);
+        const m1 = Math.hypot(v1x, v1y, v1z);
+        const m2 = Math.hypot(v2x, v2y, v2z);
+        if (m1 < 1e-6 || m2 < 1e-6) return 180;
+        const cosVal = Math.max(-1, Math.min(1, (v1x * v2x + v1y * v2y + v1z * v2z) / (m1 * m2)));
+        return (Math.acos(cosVal) * 180) / Math.PI;
+      }
+
+      function computeFingerExtensionStates(worldPts) {
+        const wrist = worldPts[0];
+        const palmScale3D = dist3D(wrist, worldPts[9]) || 0.08;
+
+        const dThumbPinky = dist3D(worldPts[4], worldPts[17]);
+        const dThumbMcpPinky = dist3D(worldPts[2], worldPts[17]);
+        const dThumbIdxMcp = dist3D(worldPts[4], worldPts[5]);
+        const thumbIpAngle = jointAngleDeg(worldPts[2], worldPts[3], worldPts[4]);
+        const thumbExt =
+          dThumbPinky > dThumbMcpPinky * 1.11 &&
+          dThumbIdxMcp > palmScale3D * 0.50 &&
+          thumbIpAngle > 132;
+
+        function isDigitExtended(mcp, pip, dip, tip) {
+          const tipToWrist = dist3D(wrist, worldPts[tip]);
+          const pipToWrist = dist3D(wrist, worldPts[pip]);
+          const pipAngle = jointAngleDeg(worldPts[mcp], worldPts[pip], worldPts[dip]);
+          return tipToWrist > pipToWrist * 1.05 && pipAngle > 134;
+        }
+
+        return {
+          thumb: thumbExt,
+          index: isDigitExtended(5, 6, 7, 8),
+          middle: isDigitExtended(9, 10, 11, 12),
+          ring: isDigitExtended(13, 14, 15, 16),
+          pinky: isDigitExtended(17, 18, 19, 20)
+        };
+      }
+
+      function resolveUserRealHandLabel(mpCategoryName) {
+        if (mpCategoryName === "Left") return "RIGHT HAND";
+        if (mpCategoryName === "Right") return "LEFT HAND";
+        return "HAND";
+      }
+
+      // -----------------------------------------------------------------------
+      // 7. TRIGGER DISPATCH + FOREGROUND-ONLY MOMENTARY ALERT BANNER
+      //    CRITICAL: Dispatches Accessibility command FIRST for minimum latency,
+      //    and skips 100% of DOM/Canvas visual work when document.hidden === true!
+      // -----------------------------------------------------------------------
+      function triggerRecognizedGesture(gestureKey, mpHandedness, anchorNorm, onsetMs) {
+        const cfg = GESTURE_EVENT_CONFIG[gestureKey];
+        if (!cfg) return;
+
+        const realHandText = resolveUserRealHandLabel(mpHandedness);
+
+        // 1. FIRST: Immediate Ultra-Low-Latency Accessibility Bridge Dispatch!
+        if (cfg.reelsAction) {
+          ReelsAccessibilityDispatcher.dispatchReelsAction(
+            cfg.reelsAction,
+            gestureKey,
+            realHandText,
+            lastInferenceLatencyMs
+          );
+        }
+
+        dynamicEventCounter += 1;
+
+        // 2. STRICT STEALTH CHECK: ZERO visual/DOM activity if backgrounded on Instagram!
+        if (document.hidden) return;
+
+        pillEventCount.textContent = String(dynamicEventCounter);
+
+        if (anchorNorm) {
+          activeCanvasFlashes.push({
+            normX: anchorNorm.x,
+            normY: anchorNorm.y,
+            color: cfg.ringColor,
+            startedAt: performance.now(),
+            durationMs: 620
+          });
+        }
+
+        while (gestureAlertContainer.children.length >= 2) {
+          gestureAlertContainer.removeChild(gestureAlertContainer.firstElementChild);
+        }
+
+        const latencyTag = onsetMs > 0 ? `${Math.round(onsetMs)}ms onset` : `${lastInferenceLatencyMs.toFixed(1)}ms frame-1`;
+
+        const banner = document.createElement("div");
+        banner.className = `gesture-toast-anim w-full rounded-2xl bg-slate-950/92 backdrop-blur-xl border-2 ${cfg.borderClass} px-4 py-2.5 overflow-hidden`;
+        banner.style.boxShadow = cfg.shadow;
+
+        banner.innerHTML = `
+          <div class="flex items-center justify-between gap-3">
+            <div class="flex items-center gap-3 min-w-0">
+              <div class="w-10 h-10 rounded-xl bg-slate-900/95 border border-slate-700/80 flex items-center justify-center text-xl shrink-0">
+                ${cfg.icon}
+              </div>
+              <div class="min-w-0 text-left">
+                <div class="flex items-center gap-1.5 flex-wrap">
+                  <span class="px-2 py-0.5 rounded-md border text-[10px] font-mono font-bold uppercase tracking-wider ${cfg.badgeClass}">
+                    ${realHandText}
+                  </span>
+                  <span class="font-mono text-[10px] text-emerald-300">${latencyTag}</span>
+                  <span class="font-mono text-[11px] font-bold text-white">#${dynamicEventCounter}</span>
+                </div>
+                <div class="mt-0.5 text-sm font-extrabold tracking-tight ${cfg.titleClass} truncate">
+                  ${cfg.label}
+                </div>
+                <div class="text-[10px] font-mono text-slate-300 truncate">
+                  ⚡ ${cfg.reelsDesc}
+                </div>
+              </div>
+            </div>
+          </div>
+          <div class="mt-2 w-full h-1 bg-slate-800/90 rounded-full overflow-hidden">
+            <div class="gesture-bar-anim h-full w-full bg-gradient-to-r ${cfg.barClass} rounded-full"></div>
+          </div>
+        `;
+
+        gestureAlertContainer.appendChild(banner);
+        window.setTimeout(() => {
+          if (banner.parentNode === gestureAlertContainer) {
+            gestureAlertContainer.removeChild(banner);
+          }
+        }, 1120);
+      }
+
+      // -----------------------------------------------------------------------
+      // 8. ULTRA-LOW-LATENCY MID-STROKE GESTURE ENGINE (30–75ms ONSET)
+      //    Fires WHILE the user is performing the motion, NOT after completion!
+      // -----------------------------------------------------------------------
+      function clonePointList(pts) {
+        const out = new Array(pts.length);
+        for (let i = 0; i < pts.length; i++) {
+          out[i] = { x: pts[i].x, y: pts[i].y, z: pts[i].z || 0 };
+        }
+        return out;
+      }
+
+      function createTrackerInstance(mpHandedness, wristNorm, now) {
+        return {
+          uid: nextTrackerUid++,
+          mpHandedness,
+          lastSeenAt: now,
+          lastWrist: { x: wristNorm.x, y: wristNorm.y },
+          history: [],
+
+          // Mid-stroke Pointer Flick Down & Up (with 520ms opposite rebound locks + zero-crossing re-arm)
+          flickDownCooldownUntil: 0,
+          flickDownReboundLockUntil: 0,
+          flickDownLatched: false,
+
+          flickUpCooldownUntil: 0,
+          flickUpReboundLockUntil: 0,
+          flickUpLatched: false,
+
+          // Frame-1 Leading-Edge Latches for MediaPipe Default Pack Gestures
+          thumbUpLatched: false,
+          thumbUpAbsentSince: now,
+          thumbUpCooldownUntil: 0,
+
+          victoryLatched: false,
+          victoryAbsentSince: now,
+          victoryCooldownUntil: 0,
+
+          // Mid-Close Palm-to-Fist Onset Detector
+          openPalmArmedAt: 0,
+          openPalmPeakRatio: 0,
+          fistCooldownUntil: 0,
+
+          // Telemetry-Only Thumb Up / Down Behind Curled Fingers
+          curledFrontSince: 0,
+          thumbBehindLockoutUntil: 0,
+          thumbBehindUpLatched: false,
+          thumbBehindUpMinRelY: 0,
+          thumbBehindUpCooldownUntil: 0,
+          thumbBehindUpReboundUntil: 0,
+          thumbBehindDownLatched: false,
+          thumbBehindDownMaxRelY: 0,
+          thumbBehindDownCooldownUntil: 0,
+          thumbBehindDownReboundUntil: 0
+        };
+      }
+
+      function evaluateUltraLowLatencyGestures(tracker, rawNorm, rawWorld, mpHandedness, staticGestureName, staticGestureScore, now) {
+        const norm = clonePointList(rawNorm);
+        const world = clonePointList(rawWorld);
+
+        const rawPalmScale = Math.hypot(norm[9].x - norm[0].x, norm[9].y - norm[0].y);
+        const palmScale = Math.max(0.085, Math.min(0.42, rawPalmScale));
+        const fingers = computeFingerExtensionStates(world);
+
+        // Palm-facing-camera check via 2D cross product (indexMcp - wrist) x (pinkyMcp - wrist)
+        const vIdxX = norm[5].x - norm[0].x;
+        const vIdxY = norm[5].y - norm[0].y;
+        const vPnkX = norm[17].x - norm[0].x;
+        const vPnkY = norm[17].y - norm[0].y;
+        const crossZ = vIdxX * vPnkY - vIdxY * vPnkX;
+
+        const palmFacingCamera =
+          mpHandedness === "Left"
+            ? crossZ > 0.0032
+            : mpHandedness === "Right"
+            ? crossZ < -0.0032
+            : Math.abs(crossZ) > 0.0038;
+
+        // Per-finger 2D tip-to-wrist ratios normalized by palmScale
+        const idxRatio = dist2D(norm[8], norm[0]) / palmScale;
+        const midRatio = dist2D(norm[12], norm[0]) / palmScale;
+        const rngRatio = dist2D(norm[16], norm[0]) / palmScale;
+        const pnkRatio = dist2D(norm[20], norm[0]) / palmScale;
+        const avgOtherRatio = (midRatio + rngRatio + pnkRatio) / 3;
+        const avgTipRatio = (idxRatio + midRatio + rngRatio + pnkRatio) * 0.25;
+
+        // Knuckle reference for telemetry-only Thumb Behind Fingers
+        const refNormY = 0.5 * (norm[5].y + norm[9].y);
+        const relThumbNormY = (norm[4].y - refNormY) / palmScale;
+        const refWorldY = 0.5 * (world[5].y + world[9].y);
+        const relThumbWorldY = world[4].y - refWorldY;
+
+        const prevSnap = tracker.history.length > 0 ? tracker.history[tracker.history.length - 1] : null;
+        const instantDtSec = prevSnap ? Math.max(0.008, (now - prevSnap.t) / 1000) : 0.016;
+        const instantIdxVyNorm = prevSnap ? (norm[8].y - prevSnap.norm[8].y) / palmScale / instantDtSec : 0;
+
+        const snap = {
+          t: now,
+          norm,
+          world,
+          palmScale,
+          fingers,
+          staticGestureName,
+          palmFacingCamera,
+          idxRatio,
+          avgOtherRatio,
+          avgTipRatio,
+          relThumbNormY,
+          relThumbWorldY
+        };
+
+        tracker.history.push(snap);
+        while (tracker.history.length > 0 && now - tracker.history[0].t > 750) {
+          tracker.history.shift();
+        }
+        const hist = tracker.history;
+
+        // Velocity zero-crossing / quiet rest re-arm for Flick latches
+        if (tracker.flickDownLatched && instantIdxVyNorm <= 0.35) {
+          tracker.flickDownLatched = false;
+        }
+        if (tracker.flickUpLatched && instantIdxVyNorm >= -0.35) {
+          tracker.flickUpLatched = false;
+        }
+
+        // =====================================================================
+        // A. FRAME-1 LEADING-EDGE: `Thumb_Up` (MediaPipe Default Pack) -> LIKE_REEL
+        // =====================================================================
+        const fourCurledForThumbUp = !fingers.index && !fingers.middle && !fingers.ring && !fingers.pinky;
+        const thumbTipClearlyAboveHand =
+          norm[4].y < norm[3].y - 0.012 &&
+          norm[4].y < norm[5].y - 0.018 &&
+          fourCurledForThumbUp;
+
+        const isMpThumbUp =
+          staticGestureName === "Thumb_Up" &&
+          (staticGestureScore >= 0.54 || (staticGestureScore >= 0.44 && thumbTipClearlyAboveHand));
+
+        if (isMpThumbUp) {
+          tracker.thumbUpAbsentSince = 0;
+          // Suppress telemetry-only Thumb Behind Fingers whenever user is doing MediaPipe Thumb_Up
+          tracker.thumbBehindLockoutUntil = now + 450;
+
+          if (!tracker.thumbUpLatched && now > tracker.thumbUpCooldownUntil) {
+            tracker.thumbUpLatched = true;
+            tracker.thumbUpCooldownUntil = now + 280;
+            triggerRecognizedGesture("MP_THUMB_UP", mpHandedness, norm[4], 0);
+            return;
+          }
+        } else {
+          if (tracker.thumbUpAbsentSince === 0) tracker.thumbUpAbsentSince = now;
+          if (tracker.thumbUpLatched && now - tracker.thumbUpAbsentSince >= 200) {
+            tracker.thumbUpLatched = false;
+          }
+        }
+
+        // =====================================================================
+        // B. FRAME-1 LEADING-EDGE: `Victory` (MediaPipe Default Pack) -> TOGGLE_PLAY_PAUSE
+        // =====================================================================
+        const victoryGeometryConfirmed =
+          fingers.index && fingers.middle && !fingers.ring && !fingers.pinky;
+
+        const isMpVictory =
+          staticGestureName === "Victory" &&
+          (staticGestureScore >= 0.54 || (staticGestureScore >= 0.44 && victoryGeometryConfirmed));
+
+        if (isMpVictory) {
+          tracker.victoryAbsentSince = 0;
+          if (!tracker.victoryLatched && now > tracker.victoryCooldownUntil) {
+            tracker.victoryLatched = true;
+            tracker.victoryCooldownUntil = now + 280;
+            // Prevent accidental flick trigger while raising/lowering Victory fingers
+            tracker.flickDownReboundLockUntil = Math.max(tracker.flickDownReboundLockUntil, now + 320);
+            tracker.flickUpReboundLockUntil = Math.max(tracker.flickUpReboundLockUntil, now + 320);
+            triggerRecognizedGesture("MP_VICTORY", mpHandedness, norm[8], 0);
+            return;
+          }
+        } else {
+          if (tracker.victoryAbsentSince === 0) tracker.victoryAbsentSince = now;
+          if (tracker.victoryLatched && now - tracker.victoryAbsentSince >= 200) {
+            tracker.victoryLatched = false;
+          }
+        }
+
+        // =====================================================================
+        // C. MID-CLOSE ONSET: `PALM TO FIST` -> SAVE_AND_RETURN
+        //    Arms immediately on camera-facing open palm; fires MID-CURL while
+        //    fingers are actively closing inward (dRatio/dt < -2.0/s) BEFORE fist finishes!
+        // =====================================================================
+        const nonThumbExtCount =
+          (fingers.index ? 1 : 0) +
+          (fingers.middle ? 1 : 0) +
+          (fingers.ring ? 1 : 0) +
+          (fingers.pinky ? 1 : 0);
+
+        const palmSpreadCm = dist3D(world[4], world[20]) * 100;
+        const isOpenPalmStage =
+          (palmFacingCamera || (staticGestureName === "Open_Palm" && palmSpreadCm > 7.2)) &&
+          avgTipRatio >= 1.48 &&
+          nonThumbExtCount >= 3;
+
+        if (isOpenPalmStage) {
+          tracker.openPalmArmedAt = now;
+          if (avgTipRatio > tracker.openPalmPeakRatio) {
+            tracker.openPalmPeakRatio = avgTipRatio;
+          }
+        }
+
+        if (
+          tracker.openPalmArmedAt > 0 &&
+          now - tracker.openPalmArmedAt <= 800 &&
+          now > tracker.fistCooldownUntil
+        ) {
+          // Compute inward closing velocity over recent 25–115ms window
+          let fastestCloseRate = 0;
+          let closeOnsetMs = 45;
+          for (let i = hist.length - 2; i >= 0; i--) {
+            const dtMs = now - hist[i].t;
+            if (dtMs < 20) continue;
+            if (dtMs > 125) break;
+            const dRatioRate = (avgTipRatio - hist[i].avgTipRatio) / (dtMs / 1000);
+            if (dRatioRate < fastestCloseRate) {
+              fastestCloseRate = dRatioRate;
+              closeOnsetMs = dtMs;
+            }
+          }
+
+          const midCurlTriggered =
+            avgTipRatio < 1.42 &&
+            avgTipRatio < tracker.openPalmPeakRatio * 0.84 &&
+            fastestCloseRate < -2.0 &&
+            nonThumbExtCount <= 2;
+
+          const fullFistFallback =
+            (staticGestureName === "Closed_Fist" || nonThumbExtCount === 0) &&
+            avgTipRatio < tracker.openPalmPeakRatio * 0.78;
+
+          if (midCurlTriggered || fullFistFallback) {
+            tracker.openPalmArmedAt = 0;
+            tracker.openPalmPeakRatio = 0;
+            tracker.fistCooldownUntil = now + 420;
+            tracker.thumbBehindLockoutUntil = now + 420;
+            tracker.flickDownReboundLockUntil = Math.max(tracker.flickDownReboundLockUntil, now + 360);
+            tracker.flickUpReboundLockUntil = Math.max(tracker.flickUpReboundLockUntil, now + 360);
+            triggerRecognizedGesture("PALM_TO_FIST", mpHandedness, norm[9], closeOnsetMs);
+            return;
+          }
+        }
+
+        // =====================================================================
+        // D. MID-STROKE VELOCITY ONSET: `POINTER FLICK DOWN` & `POINTER FLICK UP`
+        //    Triggers within 28–100ms (2–3 frames) WHILE the pointer finger is moving!
+        // =====================================================================
+        let idxExtendedWithin90ms = fingers.index || (idxRatio - avgOtherRatio > 0.26);
+        if (!idxExtendedWithin90ms) {
+          for (let i = hist.length - 2; i >= 0; i--) {
+            if (now - hist[i].t > 90) break;
+            if (
+              hist[i].fingers.index ||
+              hist[i].staticGestureName === "Pointing_Up" ||
+              hist[i].idxRatio - hist[i].avgOtherRatio > 0.26
+            ) {
+              idxExtendedWithin90ms = true;
+              break;
+            }
+          }
+        }
+
+        const otherFingersCurledForPointer =
+          !fingers.middle &&
+          !fingers.ring &&
+          !fingers.pinky &&
+          idxRatio - avgOtherRatio > 0.22;
+
+        const notArmedOpenPalm = !(tracker.openPalmArmedAt > 0 && now - tracker.openPalmArmedAt < 220);
+
+        if (idxExtendedWithin90ms && otherFingersCurledForPointer && notArmedOpenPalm) {
+          // Scan tight 25–110ms leading-edge onset window (newest-first for fastest trigger)
+          for (let i = hist.length - 2; i >= 0; i--) {
+            const past = hist[i];
+            const dtMs = now - past.t;
+            if (dtMs < 24) continue;
+            if (dtMs > 115) break;
+
+            // Ensure stroke did not originate from an open palm or Victory pose
+            if (past.fingers.middle && (past.fingers.ring || past.staticGestureName === "Victory")) {
+              continue;
+            }
+
+            const dtSec = dtMs / 1000;
+            const dyRaw = norm[8].y - past.norm[8].y;
+            const dxRaw = norm[8].x - past.norm[8].x;
+            const dyPalm = dyRaw / palmScale;
+            const vyPalm = dyPalm / dtSec;
+
+            // 1. POINTER FLICK DOWN -> SCROLL_OLD_UP (Swipe Down to view Old/Previous Reel)
+            if (
+              !tracker.flickDownLatched &&
+              now > tracker.flickDownCooldownUntil &&
+              now > tracker.flickDownReboundLockUntil &&
+              vyPalm > 3.3 &&
+              dyPalm > 0.22 &&
+              Math.abs(dyRaw) > 1.35 * Math.abs(dxRaw)
+            ) {
+              tracker.flickDownLatched = true;
+              tracker.flickDownCooldownUntil = now + 290;
+              tracker.flickUpReboundLockUntil = now + 520; // Block upward recovery rebound
+              tracker.history = [snap];
+              triggerRecognizedGesture("POINTER_FLICK_DOWN", mpHandedness, norm[8], dtMs);
+              return;
+            }
+
+            // 2. POINTER FLICK UP -> SCROLL_NEW_DOWN (Swipe Up to view New/Next Reel)
+            if (
+              !tracker.flickUpLatched &&
+              now > tracker.flickUpCooldownUntil &&
+              now > tracker.flickUpReboundLockUntil &&
+              vyPalm < -3.3 &&
+              dyPalm < -0.22 &&
+              Math.abs(dyRaw) > 1.35 * Math.abs(dxRaw)
+            ) {
+              tracker.flickUpLatched = true;
+              tracker.flickUpCooldownUntil = now + 290;
+              tracker.flickDownReboundLockUntil = now + 520; // Block downward recovery rebound
+              tracker.history = [snap];
+              triggerRecognizedGesture("POINTER_FLICK_UP", mpHandedness, norm[8], dtMs);
+              return;
+            }
+          }
+        }
+
+        // =====================================================================
+        // E. FOREGROUND TELEMETRY-ONLY: `THUMB UP / DOWN BEHIND FINGERS`
+        //    Skipped completely when hidden on Instagram so 0 cycles are wasted
+        //    and guaranteed zero conflict with MediaPipe `Thumb_Up`!
+        // =====================================================================
+        if (document.hidden) return;
+
+        if (tracker.thumbBehindUpLatched) {
+          if (relThumbNormY < tracker.thumbBehindUpMinRelY) tracker.thumbBehindUpMinRelY = relThumbNormY;
+          if (relThumbNormY - tracker.thumbBehindUpMinRelY >= 0.11) tracker.thumbBehindUpLatched = false;
+        }
+        if (tracker.thumbBehindDownLatched) {
+          if (relThumbNormY > tracker.thumbBehindDownMaxRelY) tracker.thumbBehindDownMaxRelY = relThumbNormY;
+          if (tracker.thumbBehindDownMaxRelY - relThumbNormY >= 0.11) tracker.thumbBehindDownLatched = false;
+        }
+
+        const allFrontFourCurled =
+          !fingers.index && !fingers.middle && !fingers.ring && !fingers.pinky && idxRatio - avgOtherRatio <= 0.18;
+
+        if (allFrontFourCurled && staticGestureName !== "Thumb_Up") {
+          if (tracker.curledFrontSince === 0) {
+            tracker.curledFrontSince = prevSnap ? prevSnap.t : now;
+          }
+        } else {
+          tracker.curledFrontSince = 0;
+        }
+
+        const thumbClusterDist = Math.min(dist2D(norm[4], norm[5]), dist2D(norm[4], norm[6]), dist2D(norm[4], norm[9]));
+        if (
+          tracker.curledFrontSince > 0 &&
+          now - tracker.curledFrontSince >= 145 &&
+          thumbClusterDist <= 1.26 * palmScale &&
+          now > tracker.thumbBehindLockoutUntil
+        ) {
+          for (let i = 0; i < hist.length - 1; i++) {
+            const past = hist[i];
+            const dtMs = now - past.t;
+            if (dtMs < 95 || dtMs > 460) continue;
+            if (past.fingers.index || past.fingers.middle || past.fingers.ring || past.fingers.pinky) continue;
+
+            const dRelNormY = relThumbNormY - past.relThumbNormY;
+            const dRelWorldY = relThumbWorldY - past.relThumbWorldY;
+            const dJointNormY = (norm[4].y - norm[2].y) - (past.norm[4].y - past.norm[2].y);
+
+            if (
+              !tracker.thumbBehindUpLatched &&
+              now > tracker.thumbBehindUpCooldownUntil &&
+              now > tracker.thumbBehindUpReboundUntil &&
+              (dRelNormY <= -0.30 || dRelWorldY <= -0.028) &&
+              dJointNormY <= -0.016
+            ) {
+              tracker.thumbBehindUpLatched = true;
+              tracker.thumbBehindUpMinRelY = relThumbNormY;
+              tracker.thumbBehindUpCooldownUntil = now + 360;
+              tracker.thumbBehindDownReboundUntil = now + 560;
+              tracker.history = [snap];
+              triggerRecognizedGesture("THUMB_UP_BEHIND", mpHandedness, norm[4], dtMs);
+              return;
+            }
+
+            if (
+              !tracker.thumbBehindDownLatched &&
+              now > tracker.thumbBehindDownCooldownUntil &&
+              now > tracker.thumbBehindDownReboundUntil &&
+              (dRelNormY >= 0.30 || dRelWorldY >= 0.028) &&
+              dJointNormY >= 0.016
+            ) {
+              tracker.thumbBehindDownLatched = true;
+              tracker.thumbBehindDownMaxRelY = relThumbNormY;
+              tracker.thumbBehindDownCooldownUntil = now + 360;
+              tracker.thumbBehindUpReboundUntil = now + 560;
+              tracker.history = [snap];
+              triggerRecognizedGesture("THUMB_DOWN_BEHIND", mpHandedness, norm[4], dtMs);
+              return;
+            }
+          }
+        }
+      }
+
+      function processAllHandsGestures(results, now) {
+        for (let i = handTrackers.length - 1; i >= 0; i--) {
+          if (now - handTrackers[i].lastSeenAt > 340) {
+            handTrackers.splice(i, 1);
+          }
+        }
+
+        const count = results.landmarks ? results.landmarks.length : 0;
+        if (count === 0) return;
+
+        const usedUids = new Set();
+
+        for (let h = 0; h < count; h++) {
+          const norm = results.landmarks[h];
+          const world = (results.worldLandmarks && results.worldLandmarks[h]) || norm;
+          const mpHandedness = results.handednesses?.[h]?.[0]?.categoryName || "Right";
+          const gObj = results.gestures?.[h]?.[0];
+          const staticGestureName = gObj?.categoryName || "None";
+          const staticGestureScore = gObj?.score || 0;
+          const wrist = norm[0];
+
+          let matched = null;
+          let bestCost = Infinity;
+
+          for (let t = 0; t < handTrackers.length; t++) {
+            const tr = handTrackers[t];
+            if (usedUids.has(tr.uid)) continue;
+            const dist = Math.hypot(wrist.x - tr.lastWrist.x, wrist.y - tr.lastWrist.y);
+            if (dist > 0.35) continue;
+            const cost = dist + (tr.mpHandedness === mpHandedness ? 0 : 0.12);
+            if (cost < bestCost) {
+              bestCost = cost;
+              matched = tr;
+            }
+          }
+
+          if (!matched) {
+            matched = createTrackerInstance(mpHandedness, wrist, now);
+            handTrackers.push(matched);
+          } else {
+            matched.mpHandedness = mpHandedness;
+            matched.lastSeenAt = now;
+            matched.lastWrist.x = wrist.x;
+            matched.lastWrist.y = wrist.y;
+          }
+
+          usedUids.add(matched.uid);
+          evaluateUltraLowLatencyGestures(
+            matched,
+            norm,
+            world,
+            mpHandedness,
+            staticGestureName,
+            staticGestureScore,
+            now
+          );
+        }
+      }
+
+      // -----------------------------------------------------------------------
+      // 9. FOREGROUND-ONLY HIGH-DPI MIRRORED BONE RENDERER & TELEMETRY TABLE
+      // -----------------------------------------------------------------------
+      function rebuildLandmarksTable() {
+        landmarksThead.innerHTML = "";
+        landmarksTbody.innerHTML = "";
+        landmarkRowDomRefs = [];
+
+        const trHead = document.createElement("tr");
+        if (coordTabMode === "both") {
+          coordModeCaption.textContent = "Side-by-Side: Normalized [0..1] & Metric World [m]";
+          trHead.innerHTML = `
+            <th class="py-1.5 pl-2.5 pr-1 font-semibold">#</th>
+            <th class="py-1.5 px-1 font-semibold">Landmark</th>
+            <th class="py-1.5 px-1.5 font-semibold text-sky-300">Norm (x, y, z)</th>
+            <th class="py-1.5 pl-1.5 pr-2.5 font-semibold text-emerald-300">World (m)</th>
+          `;
+        } else if (coordTabMode === "norm") {
+          coordModeCaption.textContent = "Normalized Image Coordinates (x, y in [0..1], z relative depth)";
+          trHead.innerHTML = `
+            <th class="py-1.5 pl-2.5 pr-1 font-semibold">#</th>
+            <th class="py-1.5 px-1 font-semibold">Landmark</th>
+            <th class="py-1.5 px-1.5 font-semibold text-sky-300">X</th>
+            <th class="py-1.5 px-1.5 font-semibold text-sky-300">Y</th>
+            <th class="py-1.5 pl-1.5 pr-2.5 font-semibold text-sky-300">Z</th>
+          `;
+        } else {
+          coordModeCaption.textContent = "3D Metric World Coordinates in Meters (Origin at Hand Center)";
+          trHead.innerHTML = `
+            <th class="py-1.5 pl-2.5 pr-1 font-semibold">#</th>
+            <th class="py-1.5 px-1 font-semibold">Landmark</th>
+            <th class="py-1.5 px-1.5 font-semibold text-emerald-300">X (m)</th>
+            <th class="py-1.5 px-1.5 font-semibold text-emerald-300">Y (m)</th>
+            <th class="py-1.5 pl-1.5 pr-2.5 font-semibold text-emerald-300">Z (m)</th>
+          `;
+        }
+        landmarksThead.appendChild(trHead);
+
+        for (let i = 0; i < 21; i++) {
+          const tr = document.createElement("tr");
+          tr.className = "hover:bg-slate-800/40 transition-colors";
+
+          const idxTd = document.createElement("td");
+          idxTd.className = "py-1 pl-2.5 pr-1 text-slate-500";
+          idxTd.textContent = String(i).padStart(2, "0");
+
+          const nameTd = document.createElement("td");
+          nameTd.className = "py-1 px-1 text-slate-200 font-medium whitespace-nowrap";
+          nameTd.textContent = LANDMARK_NAMES[i];
+
+          tr.appendChild(idxTd);
+          tr.appendChild(nameTd);
+
+          if (coordTabMode === "both") {
+            const normTd = document.createElement("td");
+            normTd.className = "py-1 px-1.5 text-sky-200 whitespace-nowrap";
+            normTd.textContent = "0.00, 0.00, +0.00";
+
+            const worldTd = document.createElement("td");
+            worldTd.className = "py-1 pl-1.5 pr-2.5 text-emerald-200 whitespace-nowrap";
+            worldTd.textContent = "+0.000, +0.000, +0.000";
+
+            tr.appendChild(normTd);
+            tr.appendChild(worldTd);
+            landmarkRowDomRefs.push({ normTd, worldTd });
+          } else {
+            const c1 = document.createElement("td");
+            const c2 = document.createElement("td");
+            const c3 = document.createElement("td");
+            const colorCls = coordTabMode === "norm" ? "text-sky-200" : "text-emerald-200";
+            c1.className = `py-1 px-1.5 ${colorCls}`;
+            c2.className = `py-1 px-1.5 ${colorCls}`;
+            c3.className = `py-1 pl-1.5 pr-2.5 ${colorCls}`;
+            c1.textContent = "0.0000";
+            c2.textContent = "0.0000";
+            c3.textContent = "+0.0000";
+            tr.appendChild(c1);
+            tr.appendChild(c2);
+            tr.appendChild(c3);
+            landmarkRowDomRefs.push({ c1, c2, c3 });
+          }
+
+          landmarksTbody.appendChild(tr);
+        }
+      }
+
+      function syncHighDpiCanvas() {
+        const dpr = Math.min(window.devicePixelRatio || 1, 2);
+        const cssW = canvasEl.clientWidth || window.innerWidth;
+        const cssH = canvasEl.clientHeight || window.innerHeight;
+        const targetW = Math.round(cssW * dpr);
+        const targetH = Math.round(cssH * dpr);
+
+        if (canvasEl.width !== targetW || canvasEl.height !== targetH) {
+          canvasEl.width = targetW;
+          canvasEl.height = targetH;
+        }
+        ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+        return { cssW, cssH };
+      }
+
+      function createMirroredProjector(cssW, cssH) {
+        const vw = videoEl.videoWidth || cssW;
+        const vh = videoEl.videoHeight || cssH;
+        const scale = Math.max(cssW / vw, cssH / vh);
+        const drawnW = vw * scale;
+        const drawnH = vh * scale;
+        const offsetX = (cssW - drawnW) * 0.5;
+        const offsetY = (cssH - drawnH) * 0.5;
+
+        return function project(lm) {
+          return {
+            x: offsetX + (1 - lm.x) * drawnW,
+            y: offsetY + lm.y * drawnH
+          };
+        };
+      }
+
+      function renderAllHandsBones(results, now) {
+        // Strict guard: ZERO canvas operations if hidden!
+        if (document.hidden) return;
+
+        const { cssW, cssH } = syncHighDpiCanvas();
+        ctx.clearRect(0, 0, cssW, cssH);
+
+        const project = createMirroredProjector(cssW, cssH);
+
+        for (let i = activeCanvasFlashes.length - 1; i >= 0; i--) {
+          const fl = activeCanvasFlashes[i];
+          const elapsed = now - fl.startedAt;
+          if (elapsed >= fl.durationMs) {
+            activeCanvasFlashes.splice(i, 1);
+            continue;
+          }
+          const t = elapsed / fl.durationMs;
+          const pt = project({ x: fl.normX, y: fl.normY });
+          const radius = 20 + t * 82;
+
+          ctx.save();
+          ctx.beginPath();
+          ctx.arc(pt.x, pt.y, radius, 0, Math.PI * 2);
+          ctx.strokeStyle = fl.color;
+          ctx.globalAlpha = (1 - t) * 0.85;
+          ctx.lineWidth = 4 * (1 - t * 0.5);
+          ctx.shadowColor = fl.color;
+          ctx.shadowBlur = 16;
+          ctx.stroke();
+          ctx.restore();
+        }
+
+        if (!results || !results.landmarks || results.landmarks.length === 0) return;
+
+        const uiScale = Math.max(0.85, Math.min(1.25, Math.min(cssW, cssH) / 680));
+
+        results.landmarks.forEach((landmarks, handIdx) => {
+          const palette = HAND_NEON_PALETTES[handIdx % HAND_NEON_PALETTES.length];
+          const pts = landmarks.map(project);
+
+          ctx.save();
+          ctx.beginPath();
+          [0, 1, 5, 9, 13, 17].forEach((idx, k) => {
+            if (k === 0) ctx.moveTo(pts[idx].x, pts[idx].y);
+            else ctx.lineTo(pts[idx].x, pts[idx].y);
+          });
+          ctx.closePath();
+          ctx.fillStyle = palette.fill;
+          ctx.fill();
+          ctx.restore();
+
+          ctx.save();
+          ctx.lineCap = "round";
+          ctx.lineJoin = "round";
+          PALM_WEB_CONNECTIONS.forEach(([a, b]) => {
+            ctx.beginPath();
+            ctx.moveTo(pts[a].x, pts[a].y);
+            ctx.lineTo(pts[b].x, pts[b].y);
+            ctx.strokeStyle = "rgba(2, 6, 23, 0.72)";
+            ctx.lineWidth = 6 * uiScale;
+            ctx.stroke();
+
+            ctx.beginPath();
+            ctx.moveTo(pts[a].x, pts[a].y);
+            ctx.lineTo(pts[b].x, pts[b].y);
+            ctx.strokeStyle = palette.palm;
+            ctx.shadowColor = palette.glow;
+            ctx.shadowBlur = 8 * uiScale;
+            ctx.lineWidth = 3 * uiScale;
+            ctx.stroke();
+          });
+
+          FINGER_BONE_CONNECTIONS.forEach(([a, b]) => {
+            ctx.beginPath();
+            ctx.moveTo(pts[a].x, pts[a].y);
+            ctx.lineTo(pts[b].x, pts[b].y);
+            ctx.strokeStyle = "rgba(2, 6, 23, 0.78)";
+            ctx.lineWidth = 7 * uiScale;
+            ctx.stroke();
+
+            ctx.beginPath();
+            ctx.moveTo(pts[a].x, pts[a].y);
+            ctx.lineTo(pts[b].x, pts[b].y);
+            ctx.strokeStyle = palette.bone;
+            ctx.shadowColor = palette.glow;
+            ctx.shadowBlur = 11 * uiScale;
+            ctx.lineWidth = 3.8 * uiScale;
+            ctx.stroke();
+          });
+          ctx.restore();
+
+          landmarks.forEach((lm, idx) => {
+            const p = pts[idx];
+            const isWrist = idx === 0;
+            const isTip = idx === 4 || idx === 8 || idx === 12 || idx === 16 || idx === 20;
+
+            const depthScale = Math.max(0.75, Math.min(1.45, 1 - (lm.z || 0) * 2.4));
+            const baseR = isWrist ? 6.2 : isTip ? 5.4 : 4.0;
+            const r = baseR * uiScale * depthScale;
+
+            ctx.save();
+            ctx.beginPath();
+            ctx.arc(p.x, p.y, r + 1.8 * uiScale, 0, Math.PI * 2);
+            ctx.fillStyle = "rgba(2, 6, 23, 0.9)";
+            ctx.fill();
+
+            ctx.beginPath();
+            ctx.arc(p.x, p.y, r, 0, Math.PI * 2);
+            ctx.fillStyle = isWrist ? "#fbbf24" : isTip ? palette.tip : palette.joint;
+            ctx.fill();
+            ctx.lineWidth = 1.6 * uiScale;
+            ctx.strokeStyle = palette.bone;
+            ctx.stroke();
+
+            if (isTip) {
+              ctx.beginPath();
+              ctx.arc(p.x, p.y, r + 3.6 * uiScale, 0, Math.PI * 2);
+              ctx.strokeStyle = palette.tip;
+              ctx.lineWidth = 1.4 * uiScale;
+              ctx.globalAlpha = 0.85;
+              ctx.stroke();
+            }
+            ctx.restore();
+
+            if (showJointIds) {
+              ctx.save();
+              ctx.font = `600 ${Math.round(10 * uiScale)}px "JetBrains Mono", monospace`;
+              ctx.lineWidth = 3 * uiScale;
+              ctx.strokeStyle = "rgba(2, 6, 23, 0.92)";
+              ctx.fillStyle = "#f8fafc";
+              const label = String(idx);
+              ctx.strokeText(label, p.x + 6 * uiScale, p.y - 5 * uiScale);
+              ctx.fillText(label, p.x + 6 * uiScale, p.y - 5 * uiScale);
+              ctx.restore();
+            }
+          });
+
+          if (results.landmarks.length >= 2) {
+            const mpHand = results.handednesses?.[handIdx]?.[0]?.categoryName || "";
+            const realHand = resolveUserRealHandLabel(mpHand);
+            const gCat = results.gestures?.[handIdx]?.[0]?.categoryName || "None";
+            const badgeText = `${realHand} • ${gCat}`;
+
+            const wx = pts[0].x;
+            const wy = pts[0].y + 24 * uiScale;
+
+            ctx.save();
+            ctx.font = `600 ${Math.round(11 * uiScale)}px "Inter", sans-serif`;
+            const tw = ctx.measureText(badgeText).width;
+            const bw = tw + 16 * uiScale;
+            const bh = 22 * uiScale;
+
+            ctx.fillStyle = "rgba(9, 14, 26, 0.84)";
+            ctx.strokeStyle = palette.bone;
+            ctx.lineWidth = 1.4 * uiScale;
+            ctx.beginPath();
+            if (ctx.roundRect) {
+              ctx.roundRect(wx - bw * 0.5, wy - bh * 0.5, bw, bh, 7 * uiScale);
+            } else {
+              ctx.rect(wx - bw * 0.5, wy - bh * 0.5, bw, bh);
+            }
+            ctx.fill();
+            ctx.stroke();
+
+            ctx.fillStyle = "#f8fafc";
+            ctx.textAlign = "center";
+            ctx.textBaseline = "middle";
+            ctx.fillText(badgeText, wx, wy + 0.5);
+            ctx.restore();
+          }
+        });
+      }
+
+      function setFingerStatePill(pillEl, isExt) {
+        const valEl = pillEl.querySelector(".val");
+        if (isExt) {
+          valEl.textContent = "EXT";
+          pillEl.className = "rounded-lg py-1 bg-emerald-500/15 border border-emerald-400/50 text-emerald-300";
+        } else {
+          valEl.textContent = "CURL";
+          pillEl.className = "rounded-lg py-1 bg-slate-800/80 border border-slate-700 text-slate-400";
+        }
+      }
+
+      function updateSingleHandTelemetryHud(results) {
+        const norm = results.landmarks[0];
+        const world = (results.worldLandmarks && results.worldLandmarks[0]) || norm;
+
+        hudLatencyReadout.textContent = `${lastInferenceLatencyMs.toFixed(1)}ms`;
+
+        const gObj = results.gestures?.[0]?.[0] || { categoryName: "None", score: 0 };
+        const gName = gObj.categoryName || "None";
+        const gScorePct = (gObj.score * 100).toFixed(1);
+        hudGestureName.textContent = gName;
+        hudGestureScore.textContent = `${gScorePct}%`;
+        hudGestureBar.style.width = `${Math.min(100, Math.max(0, gObj.score * 100))}%`;
+        hudGestureIcon.textContent = STATIC_GESTURE_ICONS[gName] || "🖐️";
+
+        const hObj = results.handednesses?.[0]?.[0] || { categoryName: "Unknown", index: "-", score: 0 };
+        const hScorePct = (hObj.score * 100).toFixed(1);
+        hudHandName.textContent = hObj.categoryName || "Unknown";
+        hudHandIdx.textContent = `IDX: ${hObj.index ?? "-"}`;
+        hudHandScore.textContent = `${hScorePct}%`;
+        hudHandBar.style.width = `${Math.min(100, Math.max(0, hObj.score * 100))}%`;
+
+        const w0 = norm[0];
+        hudWristNorm.textContent = `${w0.x.toFixed(3)}, ${w0.y.toFixed(3)}, ${fmtSigned(w0.z, 3)}`;
+
+        let minX = 1, maxX = 0, minY = 1, maxY = 0;
+        for (let i = 0; i < 21; i++) {
+          const p = norm[i];
+          if (p.x < minX) minX = p.x;
+          if (p.x > maxX) maxX = p.x;
+          if (p.y < minY) minY = p.y;
+          if (p.y > maxY) maxY = p.y;
+        }
+        hudBbox.textContent = `${Math.max(0, maxX - minX).toFixed(3)} × ${Math.max(0, maxY - minY).toFixed(3)}`;
+
+        const pinch2D = dist2D(norm[4], norm[8]);
+        const pinch3DCm = dist3D(world[4], world[8]) * 100;
+        hudPinchDist.textContent = `${pinch2D.toFixed(3)} / ${pinch3DCm.toFixed(1)}cm`;
+
+        if (pinch3DCm < 2.8 || pinch2D < 0.045) {
+          hudPinchBadge.textContent = "PINCHING";
+          hudPinchBadge.className = "px-2 py-0.5 rounded-md text-[10px] font-mono font-semibold bg-amber-500/20 text-amber-300 border border-amber-400/50";
+        } else {
+          hudPinchBadge.textContent = "NO PINCH";
+          hudPinchBadge.className = "px-2 py-0.5 rounded-md text-[10px] font-mono font-semibold bg-slate-800/90 text-slate-400 border border-slate-700";
+        }
+
+        const rollDeg = (Math.atan2(-(norm[9].y - w0.y), norm[9].x - w0.x) * 180) / Math.PI;
+        const spreadCm = dist3D(world[4], world[20]) * 100;
+        hudRollSpread.textContent = `${rollDeg.toFixed(1)}° / ${spreadCm.toFixed(1)}cm`;
+
+        const fStates = computeFingerExtensionStates(world);
+        setFingerStatePill(fingerPills.thumb, fStates.thumb);
+        setFingerStatePill(fingerPills.index, fStates.index);
+        setFingerStatePill(fingerPills.middle, fStates.middle);
+        setFingerStatePill(fingerPills.ring, fStates.ring);
+        setFingerStatePill(fingerPills.pinky, fStates.pinky);
+
+        if (!isCompactTelemetry) {
+          for (let i = 0; i < 21; i++) {
+            const nl = norm[i];
+            const wl = world[i];
+            const ref = landmarkRowDomRefs[i];
+            if (!ref) continue;
+
+            if (coordTabMode === "both") {
+              ref.normTd.textContent = `${nl.x.toFixed(2)}, ${nl.y.toFixed(2)}, ${fmtSigned(nl.z, 2)}`;
+              ref.worldTd.textContent = `${fmtSigned(wl.x, 3)}, ${fmtSigned(wl.y, 3)}, ${fmtSigned(wl.z, 3)}`;
+            } else if (coordTabMode === "norm") {
+              ref.c1.textContent = nl.x.toFixed(4);
+              ref.c2.textContent = nl.y.toFixed(4);
+              ref.c3.textContent = fmtSigned(nl.z, 4);
+            } else {
+              ref.c1.textContent = fmtSigned(wl.x, 4);
+              ref.c2.textContent = fmtSigned(wl.y, 4);
+              ref.c3.textContent = fmtSigned(wl.z, 4);
+            }
+          }
+        }
+      }
+
+      // -----------------------------------------------------------------------
+      // 10. DUAL-PIPELINE VIDEO FRAME SCHEDULER
+      //     - Foreground: `requestVideoFrameCallback` + `requestAnimationFrame`
+      //     - Background (`document.hidden`): 50Hz Web Worker pumps `runInferenceTick(..., true)`
+      //       with ZERO DOM or Canvas work!
+      // -----------------------------------------------------------------------
+      let latestResults = null;
+
+      function runInferenceTick(now, isBackgroundStealth) {
+        if (!gestureRecognizer || videoEl.readyState < 2 || inferenceBusy) return;
+
+        const vidTime = videoEl.currentTime;
+        if (vidTime === lastVideoTime) return;
+        lastVideoTime = vidTime;
+
+        // Ensure strictly monotonically increasing timestamp for MediaPipe VIDEO mode
+        const mpTimestamp = Math.max(now, lastInferencePerfNow + 1);
+        lastInferencePerfNow = mpTimestamp;
+
+        inferenceBusy = true;
+        try {
+          const t0 = performance.now();
+          latestResults = gestureRecognizer.recognizeForVideo(videoEl, mpTimestamp);
+          lastInferenceLatencyMs = performance.now() - t0;
+        } catch (err) {
+          console.warn("Inference frame skipped:", err);
+          inferenceBusy = false;
+          return;
+        }
+        inferenceBusy = false;
+
+        if (!latestResults) return;
+
+        // 1. Always evaluate ultra-low-latency gestures (both foreground & background stealth!)
+        processAllHandsGestures(latestResults, now);
+
+        // 2. If hidden on Instagram, EXIT IMMEDIATELY — zero DOM touches, zero canvas drawing!
+        if (isBackgroundStealth || document.hidden) return;
+
+        // 3. Foreground HUD updates
+        const handCount = latestResults.landmarks ? latestResults.landmarks.length : 0;
+        pillHandCount.textContent = String(handCount);
+        pillInfMs.textContent = lastInferenceLatencyMs.toFixed(1);
+
+        if (handCount === 1) {
+          telemetryHud.classList.remove("hidden");
+          bottomStatusPill.classList.add("hidden");
+          updateSingleHandTelemetryHud(latestResults);
+        } else {
+          telemetryHud.classList.add("hidden");
+          bottomStatusPill.classList.remove("hidden");
+          if (handCount === 0) {
+            bottomPillDot.className = "w-2 h-2 rounded-full bg-amber-400 animate-pulse shrink-0";
+            bottomPillText.textContent = "Raise 1 hand for telemetry • Flick, Thumb_Up, Victory, or Palm-to-Fist for Reels";
+          } else {
+            bottomPillDot.className = "w-2 h-2 rounded-full bg-sky-400 shrink-0";
+            bottomPillText.textContent = `${handCount} hands tracked — Reels gestures active (show 1 hand for telemetry)`;
+          }
+        }
+      }
+
+      function scheduleVideoFramePump() {
+        if ("requestVideoFrameCallback" in HTMLVideoElement.prototype) {
+          const onVideoFrame = () => {
+            if (!document.hidden) {
+              runInferenceTick(performance.now(), false);
+            }
+            videoEl.requestVideoFrameCallback(onVideoFrame);
+          };
+          videoEl.requestVideoFrameCallback(onVideoFrame);
+        }
+      }
+
+      function foregroundRenderLoop() {
+        const now = performance.now();
+
+        if (!document.hidden) {
+          fpsFrames += 1;
+          if (now - fpsLastTick >= 500) {
+            pillFps.textContent = String(Math.round((fpsFrames * 1000) / (now - fpsLastTick)));
+            fpsFrames = 0;
+            fpsLastTick = now;
+          }
+
+          // Fallback inference tick if requestVideoFrameCallback isn't supported
+          if (!("requestVideoFrameCallback" in HTMLVideoElement.prototype)) {
+            runInferenceTick(now, false);
+          }
+
+          renderAllHandsBones(latestResults, now);
+        }
+
+        window.requestAnimationFrame(foregroundRenderLoop);
+      }
+
+      // -----------------------------------------------------------------------
+      // 11. ROCK-SOLID ZERO-HANG ASYNC BOOTSTRAPPER (`bootApp()`)
+      // -----------------------------------------------------------------------
+      async function loadTasksVisionModule() {
+        const esmCandidates = [
+          "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14/vision_bundle.mjs",
+          "https://unpkg.com/@mediapipe/tasks-vision@0.10.14/vision_bundle.mjs",
+          "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14/+esm"
+        ];
+
+        let lastErr = null;
+        for (let i = 0; i < esmCandidates.length; i++) {
+          const url = esmCandidates[i];
+          try {
+            setStepUI(bootStep1, i === 0 ? "LOADING ESM..." : `CDN FALLBACK ${i + 1}...`, "active");
+            const mod = await withTimeout(import(url), 14000, `ESM import (${i + 1})`);
+            const FilesetResolver = mod.FilesetResolver || mod.default?.FilesetResolver;
+            const GestureRecognizer = mod.GestureRecognizer || mod.default?.GestureRecognizer;
+            if (FilesetResolver && GestureRecognizer) {
+              return { FilesetResolver, GestureRecognizer };
+            }
+            throw new Error("Loaded bundle missing FilesetResolver or GestureRecognizer exports.");
+          } catch (err) {
+            console.warn(`Vision ESM candidate failed (${url}):`, err);
+            lastErr = err;
+          }
+        }
+        throw lastErr || new Error("Unable to load @mediapipe/tasks-vision ESM bundle from any CDN.");
+      }
+
+      async function loadVisionWasmFileset(FilesetResolver) {
+        const wasmBases = [
+          "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14/wasm",
+          "https://unpkg.com/@mediapipe/tasks-vision@0.10.14/wasm"
+        ];
+
+        let lastErr = null;
+        for (let i = 0; i < wasmBases.length; i++) {
+          try {
+            setStepUI(bootStep1, i === 0 ? "LOADING WASM..." : "WASM FALLBACK...", "active");
+            return await withTimeout(
+              FilesetResolver.forVisionTasks(wasmBases[i]),
+              15000,
+              `WASM runtime (${i + 1})`
+            );
+          } catch (err) {
+            console.warn(`WASM base failed (${wasmBases[i]}):`, err);
+            lastErr = err;
+          }
+        }
+        throw lastErr || new Error("Failed to initialize MediaPipe WASM fileset.");
+      }
+
+      async function createRecognizerWithFallback(GestureRecognizer, visionFileset) {
+        const modelAssetPath =
+          "https://storage.googleapis.com/mediapipe-models/gesture_recognizer/gesture_recognizer/float16/1/gesture_recognizer.task";
+
+        try {
+          setStepUI(bootStep2, "GPU INIT...", "active");
+          const rec = await withTimeout(
+            GestureRecognizer.createFromOptions(visionFileset, {
+              baseOptions: { modelAssetPath, delegate: "GPU" },
+              runningMode: "VIDEO",
+              numHands: 4,
+              minHandDetectionConfidence: 0.45,
+              minHandPresenceConfidence: 0.45,
+              minTrackingConfidence: 0.45
+            }),
+            12000,
+            "GPU GestureRecognizer"
+          );
+          activeDelegate = "GPU";
+          currentNumHandsOption = 4;
+          return rec;
+        } catch (gpuErr) {
+          console.warn("GPU delegate failed or timed out; falling back to CPU WASM:", gpuErr);
+        }
+
+        setStepUI(bootStep2, "CPU FALLBACK...", "warn");
+        const cpuRec = await withTimeout(
+          GestureRecognizer.createFromOptions(visionFileset, {
+            baseOptions: { modelAssetPath, delegate: "CPU" },
+            runningMode: "VIDEO",
+            numHands: 4,
+            minHandDetectionConfidence: 0.45,
+            minHandPresenceConfidence: 0.45,
+            minTrackingConfidence: 0.45
+          }),
+          20000,
+          "CPU GestureRecognizer"
+        );
+        activeDelegate = "CPU";
+        currentNumHandsOption = 4;
+        return cpuRec;
+      }
+
+      function dismissBootModalAndStartLoops() {
+        appRunning = true;
+        videoEl.classList.remove("opacity-0");
+        topRightPill.classList.remove("hidden");
+        bootModal.classList.add("opacity-0", "pointer-events-none");
+        window.setTimeout(() => {
+          bootModal.classList.add("hidden");
+        }, 280);
+
+        scheduleVideoFramePump();
+        syncVisibilityAndStealthMode();
+        window.requestAnimationFrame(foregroundRenderLoop);
+      }
+
+      async function startLowLatencyFrontCamera() {
+        bootErrorBox.classList.add("hidden");
+        bootActionBtn.classList.add("hidden");
+        bootSpinner.classList.remove("hidden");
+        bootTitle.textContent = "Starting 480×360 Low-Latency Cam";
+        bootSubtitle.textContent = "Allow camera access if prompted by your browser or Android WebView.";
+        setStepUI(bootStep3, "REQUESTING...", "active");
+
+        if (!navigator.mediaDevices || typeof navigator.mediaDevices.getUserMedia !== "function") {
+          setStepUI(bootStep3, "UNAVAILABLE", "error");
+          throw new Error(
+            "navigator.mediaDevices.getUserMedia is unavailable. Ensure HTTPS/GitHub Pages or localhost and grant camera permission."
+          );
+        }
+
+        if (videoEl.srcObject) {
+          try {
+            videoEl.srcObject.getTracks().forEach((t) => t.stop());
+          } catch (_) {}
+          videoEl.srcObject = null;
+        }
+
+        let stream = null;
+        try {
+          // Low-latency 480x360 @ 60fps ideal minimizes camera readout + WebGL upload overhead!
+          stream = await withTimeout(
+            navigator.mediaDevices.getUserMedia({
+              video: {
+                facingMode: { ideal: "user" },
+                width: { ideal: 480 },
+                height: { ideal: 360 },
+                frameRate: { ideal: 60, min: 30 }
+              },
+              audio: false
+            }),
+            15000,
+            "Low-latency front camera request"
+          );
+        } catch (primaryCamErr) {
+          if (primaryCamErr.name === "NotAllowedError" || primaryCamErr.name === "PermissionDeniedError") {
+            throw primaryCamErr;
+          }
+          console.warn("60fps 480x360 constraint fallback to relaxed user facingMode:", primaryCamErr);
+          try {
+            stream = await withTimeout(
+              navigator.mediaDevices.getUserMedia({
+                video: { facingMode: "user", width: { ideal: 480 }, height: { ideal: 360 } },
+                audio: false
+              }),
+              15000,
+              "Standard front camera request"
+            );
+          } catch (_) {
+            stream = await withTimeout(
+              navigator.mediaDevices.getUserMedia({ video: true, audio: false }),
+              15000,
+              "Generic camera fallback"
+            );
+          }
+        }
+
+        videoEl.playsInline = true;
+        videoEl.setAttribute("playsinline", "");
+        videoEl.muted = true;
+        videoEl.autoplay = true;
+        videoEl.srcObject = stream;
+
+        setStepUI(bootStep3, "BUFFERING...", "active");
+        if (videoEl.readyState < 2) {
+          await new Promise((resolve) => {
+            let settled = false;
+            const finish = () => {
+              if (settled) return;
+              settled = true;
+              videoEl.removeEventListener("loadeddata", finish);
+              videoEl.removeEventListener("loadedmetadata", finish);
+              videoEl.removeEventListener("canplay", finish);
+              resolve();
+            };
+            videoEl.addEventListener("loadeddata", finish, { once: true });
+            videoEl.addEventListener("loadedmetadata", finish, { once: true });
+            videoEl.addEventListener("canplay", finish, { once: true });
+            window.setTimeout(finish, 3200);
+          });
+        }
+
+        try {
+          await withTimeout(videoEl.play(), 4500, "Video playback");
+          setStepUI(bootStep3, "LIVE", "done");
+          dismissBootModalAndStartLoops();
+        } catch (playErr) {
+          console.warn("Autoplay gated by WebView; showing manual start button:", playErr);
+          bootSpinner.classList.add("hidden");
+          setStepUI(bootStep3, "TAP REQUIRED", "warn");
+          bootTitle.textContent = "Camera Ready";
+          bootSubtitle.textContent = "Tap below to start live low-latency hand tracking.";
+          bootActionBtn.textContent = "Tap to Start Camera";
+          bootActionBtn.classList.remove("hidden");
+          bootActionBtn.onclick = async () => {
+            try {
+              bootActionBtn.classList.add("hidden");
+              bootSpinner.classList.remove("hidden");
+              await videoEl.play();
+              setStepUI(bootStep3, "LIVE", "done");
+              dismissBootModalAndStartLoops();
+            } catch (tapErr) {
+              surfaceFatalBootError(
+                "Camera Playback Blocked",
+                tapErr?.message || String(tapErr),
+                "Retry Camera",
+                () => startLowLatencyFrontCamera()
+              );
+            }
+          };
+        }
+      }
+
+      async function bootApp() {
+        appRunning = false;
+        bootErrorBox.classList.add("hidden");
+        bootActionBtn.classList.add("hidden");
+        bootSpinner.classList.remove("hidden");
+        bootTitle.textContent = "Initializing Low-Latency Vision";
+        bootSubtitle.textContent =
+          "Loading MediaPipe WASM, gesture_recognizer.task & 480×360 high-FPS front stream...";
+
+        setStepUI(bootStep1, "LOADING...", "active");
+        setStepUI(bootStep2, "PENDING", "idle");
+        setStepUI(bootStep3, "PENDING", "idle");
+
+        try {
+          if (!gestureRecognizer) {
+            const { FilesetResolver, GestureRecognizer } = await loadTasksVisionModule();
+            const visionFileset = await loadVisionWasmFileset(FilesetResolver);
+            setStepUI(bootStep1, "READY", "done");
+
+            gestureRecognizer = await createRecognizerWithFallback(GestureRecognizer, visionFileset);
+            delegateBadge.textContent = `${activeDelegate} WASM`;
+            setStepUI(bootStep2, `READY (${activeDelegate})`, "done");
+          } else {
+            setStepUI(bootStep1, "READY", "done");
+            setStepUI(bootStep2, `READY (${activeDelegate})`, "done");
+          }
+
+          await startLowLatencyFrontCamera();
+        } catch (err) {
+          console.error("Boot sequence error:", err);
+          const errName = err?.name || "";
+          let friendlyMsg = err?.message || String(err);
+
+          if (errName === "NotAllowedError" || errName === "PermissionDeniedError") {
+            setStepUI(bootStep3, "DENIED", "error");
+            friendlyMsg =
+              "Camera permission was denied. Allow camera access in your browser/app settings, then tap Retry Camera.";
+            surfaceFatalBootError("Camera Permission Needed", friendlyMsg, "Retry Camera", () => startLowLatencyFrontCamera());
+          } else {
+            surfaceFatalBootError("Initialization Interrupted", friendlyMsg, "Retry Initialization", () => bootApp());
+          }
+        }
+      }
+
+      // -----------------------------------------------------------------------
+      // 12. UI CONTROLS, CALIBRATION SLIDERS & DRAWER BINDINGS
+      // -----------------------------------------------------------------------
+      toggleJointIdsBtn.addEventListener("click", () => {
+        showJointIds = !showJointIds;
+        jointIdsStatus.textContent = showJointIds ? "ON" : "OFF";
+        jointIdsStatus.className = showJointIds ? "text-sky-400 font-bold" : "text-slate-400 font-bold";
+      });
+
+      toggleCompactBtn.addEventListener("click", () => {
+        isCompactTelemetry = !isCompactTelemetry;
+        if (isCompactTelemetry) {
+          landmarksSection.classList.add("hidden");
+          toggleCompactBtn.textContent = "Full";
+        } else {
+          landmarksSection.classList.remove("hidden");
+          toggleCompactBtn.textContent = "Compact";
+        }
+      });
+
+      coordTabBtns.forEach((btn) => {
+        btn.addEventListener("click", () => {
+          coordTabMode = btn.getAttribute("data-tab") || "both";
+          coordTabBtns.forEach((b) => {
+            if (b === btn) {
+              b.className = "coord-tab-btn px-2 py-1 rounded-md bg-sky-500/20 text-sky-300";
+            } else {
+              b.className = "coord-tab-btn px-2 py-1 rounded-md text-slate-400 hover:text-slate-200";
+            }
+          });
+          rebuildLandmarksTable();
+        });
+      });
+
+      openReelsDrawerBtn.addEventListener("click", () => {
+        ReelsAccessibilityDispatcher.refreshBridgeStatusUI();
+        reelsDrawer.classList.remove("hidden");
+      });
+
+      closeReelsDrawerBtn.addEventListener("click", () => {
+        reelsDrawer.classList.add("hidden");
+      });
+
+      document.getElementById("open-acc-settings-btn").addEventListener("click", () => {
+        ReelsAccessibilityDispatcher.openAndroidAccessibilitySettings();
+      });
+
+      document.getElementById("reconnect-ws-btn").addEventListener("click", () => {
+        ReelsAccessibilityDispatcher.connectLocalWebSocket(true);
+      });
+
+      document.getElementById("clear-action-log-btn").addEventListener("click", () => {
+        actionLogList.innerHTML = `<div class="text-slate-500 py-2 text-center">Log cleared. Perform any gesture...</div>`;
+      });
+
+      // Bind Calibration Sliders & Checkboxes
+      const bgKeepAliveToggle = document.getElementById("bg-keepalive-toggle");
+      const sliderBindings = [
+        { id: "likeX", key: "likeX", fmt: (v) => v.toFixed(3) },
+        { id: "likeY", key: "likeY", fmt: (v) => v.toFixed(3) },
+        { id: "saveX", key: "saveX", fmt: (v) => v.toFixed(3) },
+        { id: "saveY", key: "saveY", fmt: (v) => v.toFixed(3) },
+        { id: "returnY", key: "returnY", fmt: (v) => v.toFixed(3) },
+        { id: "returnDelay", key: "returnDelayMs", fmt: (v) => `${Math.round(v)}ms` },
+        { id: "pauseY", key: "pauseY", fmt: (v) => v.toFixed(3) },
+        { id: "swipeMs", key: "swipeDurationMs", fmt: (v) => `${Math.round(v)}ms` }
+      ];
+
+      function syncCalibrationControlsFromState() {
+        bgKeepAliveToggle.checked = Boolean(reelsCalib.bgKeepAlive);
+        sliderBindings.forEach(({ id, key, fmt }) => {
+          const inp = document.getElementById(`inp-${id}`);
+          const valSpan = document.getElementById(`val-${id}`);
+          if (inp && valSpan) {
+            inp.value = String(reelsCalib[key]);
+            valSpan.textContent = fmt(Number(reelsCalib[key]));
+          }
+        });
+      }
+
+      sliderBindings.forEach(({ id, key, fmt }) => {
+        const inp = document.getElementById(`inp-${id}`);
+        const valSpan = document.getElementById(`val-${id}`);
+        if (!inp || !valSpan) return;
+        inp.addEventListener("input", () => {
+          const num = Number(inp.value);
+          reelsCalib[key] = num;
+          valSpan.textContent = fmt(num);
+          saveCalibToStorage();
+        });
+      });
+
+      bgKeepAliveToggle.addEventListener("change", () => {
+        reelsCalib.bgKeepAlive = bgKeepAliveToggle.checked;
+        saveCalibToStorage();
+        syncVisibilityAndStealthMode();
+      });
+
+      document.getElementById("reset-calib-btn").addEventListener("click", () => {
+        reelsCalib = { ...DEFAULT_REELS_CALIB };
+        saveCalibToStorage();
+        syncCalibrationControlsFromState();
+      });
+
+      window.addEventListener("resize", () => {
+        if (!document.hidden) syncHighDpiCanvas();
+      });
+
+      // Initialize UI & Launch Vision Boot Sequence
+      syncCalibrationControlsFromState();
+      rebuildLandmarksTable();
+      if (document.readyState === "loading") {
+        document.addEventListener("DOMContentLoaded", bootApp, { once: true });
+      } else {
+        bootApp();
+      }
+    })();
+  </script>
+</body>
+</html>
