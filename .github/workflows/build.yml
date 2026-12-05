@@ -1,0 +1,61 @@
+name: Build Reels Gesture AI APK
+
+on:
+  push:
+    branches:
+      - main
+      - master
+  workflow_dispatch:
+
+jobs:
+  build-apk:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout Repo
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Setup Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Assemble Android Workspace & Download MediaPipe Model
+        shell: bash
+        run: |
+          set -euxo pipefail
+          mkdir -p app/src/main/java/com/emery/reelsgesture
+          mkdir -p app/src/main/res/xml
+          mkdir -p app/src/main/res/values
+          mkdir -p app/src/main/assets
+
+          cp app_build.gradle.kts app/build.gradle.kts
+          cp AndroidManifest.xml app/src/main/AndroidManifest.xml
+          cp accessibility_service_config.xml app/src/main/res/xml/accessibility_service_config.xml
+          cp strings.xml app/src/main/res/values/strings.xml
+
+          cp GestureEngine.kt app/src/main/java/com/emery/reelsgesture/GestureEngine.kt
+          cp ReelsAccessibilityService.kt app/src/main/java/com/emery/reelsgesture/ReelsAccessibilityService.kt
+          cp CameraGestureService.kt app/src/main/java/com/emery/reelsgesture/CameraGestureService.kt
+          cp BoneTelemetryView.kt app/src/main/java/com/emery/reelsgesture/BoneTelemetryView.kt
+          cp MainActivity.kt app/src/main/java/com/emery/reelsgesture/MainActivity.kt
+
+          curl -L --fail --retry 3 "https://storage.googleapis.com/mediapipe-models/gesture_recognizer/gesture_recognizer/float16/1/gesture_recognizer.task" -o app/src/main/assets/gesture_recognizer.task
+
+      - name: Setup Gradle 8.7
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.7"
+
+      - name: Compile Debug APK
+        run: gradle assembleDebug --stacktrace --no-daemon
+
+      - name: Upload APK Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ReelsGestureAI-debug-apk
+          path: app/build/outputs/apk/debug/app-debug.apk
+          if-no-files-found: error
