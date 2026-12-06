@@ -123,7 +123,7 @@ class MainActivity : AppCompatActivity() {
         tuneDrawer = buildTuneDrawer(dp)
         root.addView(
             tuneDrawer,
-            FrameLayout.LayoutParams((315 * dp).toInt(), (320 * dp).toInt(), Gravity.BOTTOM or Gravity.END).apply {
+            FrameLayout.LayoutParams((315 * dp).toInt(), (335 * dp).toInt(), Gravity.BOTTOM or Gravity.END).apply {
                 setMargins((12 * dp).toInt(), 0, (12 * dp).toInt(), (16 * dp).toInt())
             }
         )
@@ -286,19 +286,22 @@ class MainActivity : AppCompatActivity() {
             box.addView(sb)
         }
 
-        addSlider("Double-Blink Window (ms)", 150, 360, prefs.getInt(ReelsAccessibilityService.KEY_DBL_BLINK_MS, 230)) {
+        addSlider("Double-Blink Window (ms)", 180, 420, prefs.getInt(ReelsAccessibilityService.KEY_DBL_BLINK_MS, 285)) {
             prefs.edit().putInt(ReelsAccessibilityService.KEY_DBL_BLINK_MS, it).apply()
         }
-        addSlider("Lips-Up Blink Block %", 18, 55, prefs.getInt(ReelsAccessibilityService.KEY_LIP_BLOCK, 30)) {
+        addSlider("Mouth-Up Blink Guard %", 30, 75, prefs.getInt(ReelsAccessibilityService.KEY_LIP_BLOCK, 48)) {
             prefs.edit().putInt(ReelsAccessibilityService.KEY_LIP_BLOCK, it).apply()
         }
-        addSlider("Like Button Y%", 35, 65, prefs.getFloat(ReelsAccessibilityService.KEY_LIKE_Y, 45.8f).toInt()) {
+        addSlider("Like Button Y%", 35, 60, prefs.getFloat(ReelsAccessibilityService.KEY_LIKE_Y, 42.0f).toInt()) {
             prefs.edit().putFloat(ReelsAccessibilityService.KEY_LIKE_Y, it.toFloat()).apply()
         }
-        addSlider("Comment Button Y%", 45, 70, prefs.getFloat(ReelsAccessibilityService.KEY_COMMENT_Y, 54.2f).toInt()) {
+        addSlider("Comment Button Y%", 42, 65, prefs.getFloat(ReelsAccessibilityService.KEY_COMMENT_Y, 50.0f).toInt()) {
             prefs.edit().putFloat(ReelsAccessibilityService.KEY_COMMENT_Y, it.toFloat()).apply()
         }
-        addSlider("Save Button Y%", 65, 88, prefs.getFloat(ReelsAccessibilityService.KEY_SAVE_Y, 79.2f).toInt()) {
+        addSlider("Send Arrow Y%", 55, 76, prefs.getFloat(ReelsAccessibilityService.KEY_SEND_Y, 66.5f).toInt()) {
+            prefs.edit().putFloat(ReelsAccessibilityService.KEY_SEND_Y, it.toFloat()).apply()
+        }
+        addSlider("Save Button Y%", 65, 86, prefs.getFloat(ReelsAccessibilityService.KEY_SAVE_Y, 74.5f).toInt()) {
             prefs.edit().putFloat(ReelsAccessibilityService.KEY_SAVE_Y, it.toFloat()).apply()
         }
         addSlider("Save->Return Delay (ms)", 140, 360, prefs.getInt(ReelsAccessibilityService.KEY_RETURN_DELAY, 210)) {

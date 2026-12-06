@@ -87,16 +87,21 @@ class CameraGestureService : Service(), LifecycleOwner {
     private val faceEngine = FaceGestureEngine(
         getDoubleBlinkWindowMs = {
             getSharedPreferences(ReelsAccessibilityService.PREFS, Context.MODE_PRIVATE)
-                .getInt(ReelsAccessibilityService.KEY_DBL_BLINK_MS, 230).toLong()
+                .getInt(ReelsAccessibilityService.KEY_DBL_BLINK_MS, 285).toLong()
         },
         getLipBlockThreshold = {
             getSharedPreferences(ReelsAccessibilityService.PREFS, Context.MODE_PRIVATE)
-                .getInt(ReelsAccessibilityService.KEY_LIP_BLOCK, 30) / 100f
+                .getInt(ReelsAccessibilityService.KEY_LIP_BLOCK, 48) / 100f
         },
-        isCommentsCurrentlyOpen = {
-            ReelsAccessibilityService.instance?.commentsOpenState ?: false
+        getCurrentSheetState = {
+            ReelsAccessibilityService.instance?.currentSheetState ?: SheetState.NONE
         },
-        onPrewarmSaveCheck = { ReelsAccessibilityService.instance?.prefetchSaveSymbolState() },
+        onPrewarmSheetCheck = {
+            ReelsAccessibilityService.instance?.prefetchSheetStateVisually()
+        },
+        onPrewarmSaveCheck = {
+            ReelsAccessibilityService.instance?.prefetchSaveSymbolState()
+        },
         onReelsAction = { action, _ ->
             if (action != ReelsAction.NONE) {
                 ReelsAccessibilityService.instance?.executeAction(action)

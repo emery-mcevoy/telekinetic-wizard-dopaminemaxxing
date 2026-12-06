@@ -254,7 +254,6 @@ class GestureEngine(
             val idxRecentlyExtended = cur.idxExt || track.samples.any { now - it.t <= 130L && it.idxExt }
             val pointerPoseValid = idxRecentlyExtended && cur.otherCurledCount >= 2
 
-            // 1. POINTER FLICK DOWN -> Scroll 1 Reel UP (older reel)
             if (pointerPoseValid &&
                 !track.flickDownLatched &&
                 now >= track.blockDownUntil &&
@@ -268,7 +267,6 @@ class GestureEngine(
                 return
             }
 
-            // 2. POINTER FLICK UP -> Scroll 1 Reel DOWN (newer reel)
             if (pointerPoseValid &&
                 !track.flickUpLatched &&
                 now >= track.blockUpUntil &&
@@ -283,7 +281,6 @@ class GestureEngine(
             }
         }
 
-        // 3. PALM TO FIST (Mid-curl velocity trigger -> Save/Unsave)
         if (cur.palmOpenFacing) {
             if (now - track.lastSavePrewarmAt > 900L) {
                 track.lastSavePrewarmAt = now
@@ -316,7 +313,6 @@ class GestureEngine(
             track.armedPeakRatio = 0f
         }
 
-        // 4. Default Pack: Thumb_Up -> Like
         if (gestName == "Thumb_Up" && gestScore >= 0.58f && palmSpeedNorm < 2.6f) {
             track.lastThumbUpSeen = now
             if (!track.thumbUpLatched && now >= track.likeCooldownUntil) {
@@ -329,7 +325,6 @@ class GestureEngine(
             track.thumbUpLatched = false
         }
 
-        // 5. Default Pack: Victory -> Pause / Unpause
         if (gestName == "Victory" && gestScore >= 0.58f && palmSpeedNorm < 2.6f) {
             track.lastVictorySeen = now
             if (!track.victoryLatched && now >= track.playPauseCooldownUntil) {

@@ -5,6 +5,12 @@ enum class ControlMode {
     FACE
 }
 
+enum class SheetState {
+    NONE,
+    COMMENTS,
+    SEND
+}
+
 enum class ReelsAction {
     NONE,
     SCROLL_OLD_UP,
@@ -15,7 +21,10 @@ enum class ReelsAction {
     TOGGLE_PLAY_PAUSE,
     SAVE_AND_RETURN,
     TOGGLE_2X_SPEED,
-    TOGGLE_COMMENTS
+    TOGGLE_COMMENTS,
+    TOGGLE_SEND_LIST,
+    SEND_SELECT_NEXT,
+    SEND_CONFIRM_SMILE
 }
 
 data class Vec3(val x: Float, val y: Float, val z: Float)
@@ -53,10 +62,13 @@ data class FaceTelemetry(
     val blinkBlocked: Boolean,
     val gazeX: Float,
     val lookLeftArmed: Boolean,
-    val browLift: Float,
+    val browLeftLift: Float,
+    val browRightLift: Float,
+    val smileScore: Float,
+    val smileHoldMs: Long,
     val headYaw: Float,
     val headPitch: Float,
-    val commentsOpen: Boolean,
+    val sheetState: SheetState,
     val meshes: List<FaceMeshSummary>
 )
 
