@@ -696,7 +696,7 @@ class FaceGestureEngine(
         //      fire a single blink when the eyes reopen!
         if (!blinkBlocked && !headMovingFast) {
             val deltaThresh = getBlinkDeltaThreshold() // default 0.11f (very sensitive!)
-            val closeThresh = min(0.24f, restingBlinkBaseline + deltaThresh)
+            val closeThresh = run { if ((!eyesClosedNow || now - closedStartedAt > 800L) && abs(frameBlinkRise) < 0.035f && sensBlinkComposite < 0.75f) restingBlinkBaseline = if (!eyesClosedNow && abs(sensBlinkComposite - restingBlinkBaseline) > 0.18f) sensBlinkComposite else restingBlinkBaseline * 0.85f + sensBlinkComposite * 0.15f; min(0.92f, restingBlinkBaseline + max(deltaThresh, 0.14f)) }
             val velocitySpikeClose = (frameBlinkRise >= 0.080f) && (sensBlinkComposite >= restingBlinkBaseline + deltaThresh * 0.72f)
             val isClosingOrClosed = (sensBlinkComposite >= closeThresh) || velocitySpikeClose
 
