@@ -47,9 +47,9 @@ class MainActivity : AppCompatActivity() {
                     overlayView.updateFrame(frame)
                     runOnUiThread {
                         statusChip.text = if (frame.mode == ControlMode.HAND) {
-                            "HANDS:${frame.hands.size} · ${frame.inferenceMs}ms"
+                            "v6 HANDS:${frame.hands.size} · ${frame.inferenceMs}ms"
                         } else {
-                            "FACES:${frame.face?.faceCount ?: 0} · ${frame.inferenceMs}ms"
+                            "v6 FACES:${frame.face?.faceCount ?: 0} · ${frame.inferenceMs}ms"
                         }
                     }
                 }
@@ -103,7 +103,7 @@ class MainActivity : AppCompatActivity() {
         }
 
         statusChip = TextView(this).apply {
-            text = "IDLE"
+            text = "v6 IDLE"
             textSize = 10.5f
             setTextColor(Color.rgb(148, 163, 184))
             setPadding((6 * dp).toInt(), 0, (6 * dp).toInt(), 0)
@@ -123,7 +123,7 @@ class MainActivity : AppCompatActivity() {
         tuneDrawer = buildTuneDrawer(dp)
         root.addView(
             tuneDrawer,
-            FrameLayout.LayoutParams((315 * dp).toInt(), (335 * dp).toInt(), Gravity.BOTTOM or Gravity.END).apply {
+            FrameLayout.LayoutParams((315 * dp).toInt(), (360 * dp).toInt(), Gravity.BOTTOM or Gravity.END).apply {
                 setMargins((12 * dp).toInt(), 0, (12 * dp).toInt(), (16 * dp).toInt())
             }
         )
@@ -178,9 +178,9 @@ class MainActivity : AppCompatActivity() {
                 overlayView.updateFrame(frame)
                 runOnUiThread {
                     statusChip.text = if (frame.mode == ControlMode.HAND) {
-                        "HANDS:${frame.hands.size} · ${frame.inferenceMs}ms"
+                        "v6 HANDS:${frame.hands.size} · ${frame.inferenceMs}ms"
                     } else {
-                        "FACES:${frame.face?.faceCount ?: 0} · ${frame.inferenceMs}ms"
+                        "v6 FACES:${frame.face?.faceCount ?: 0} · ${frame.inferenceMs}ms"
                     }
                 }
             }
@@ -221,7 +221,7 @@ class MainActivity : AppCompatActivity() {
             uiAttached = false
             CameraGestureService.activeInstance?.detachForegroundUi()
             stopService(Intent(this, CameraGestureService::class.java))
-            statusChip.text = "STOPPED"
+            statusChip.text = "v6 STOPPED"
         } else {
             ensurePermissionsAndStart()
         }
@@ -286,11 +286,17 @@ class MainActivity : AppCompatActivity() {
             box.addView(sb)
         }
 
-        addSlider("Double-Blink Window (ms)", 180, 420, prefs.getInt(ReelsAccessibilityService.KEY_DBL_BLINK_MS, 285)) {
-            prefs.edit().putInt(ReelsAccessibilityService.KEY_DBL_BLINK_MS, it).apply()
+        addSlider("Blink Trigger Delta % (lower=more sens)", 5, 28, prefs.getInt(ReelsAccessibilityService.KEY_BLINK_DELTA, 11)) {
+            prefs.edit().putInt(ReelsAccessibilityService.KEY_BLINK_DELTA, it).apply()
         }
-        addSlider("Mouth-Up Blink Guard %", 30, 75, prefs.getInt(ReelsAccessibilityService.KEY_LIP_BLOCK, 48)) {
+        addSlider("Long Blink Up (ms)", 500, 900, prefs.getInt(ReelsAccessibilityService.KEY_LONG_BLINK_MS, 500)) {
+            prefs.edit().putInt(ReelsAccessibilityService.KEY_LONG_BLINK_MS, it).apply()
+        }
+        addSlider("Mouth-Up Blink Guard %", 18, 65, prefs.getInt(ReelsAccessibilityService.KEY_LIP_BLOCK, 34)) {
             prefs.edit().putInt(ReelsAccessibilityService.KEY_LIP_BLOCK, it).apply()
+        }
+        addSlider("Comment Scroll Span %", 5, 18, prefs.getInt(ReelsAccessibilityService.KEY_COMMENT_SPAN, 9)) {
+            prefs.edit().putInt(ReelsAccessibilityService.KEY_COMMENT_SPAN, it).apply()
         }
         addSlider("Like Button Y%", 35, 60, prefs.getFloat(ReelsAccessibilityService.KEY_LIKE_Y, 42.0f).toInt()) {
             prefs.edit().putFloat(ReelsAccessibilityService.KEY_LIKE_Y, it.toFloat()).apply()

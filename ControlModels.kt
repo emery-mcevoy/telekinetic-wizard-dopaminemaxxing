@@ -24,7 +24,8 @@ enum class ReelsAction {
     TOGGLE_COMMENTS,
     TOGGLE_SEND_LIST,
     SEND_SELECT_NEXT,
-    SEND_CONFIRM_SMILE
+    SEND_SELECT_PREV,
+    SEND_CONFIRM
 }
 
 data class Vec3(val x: Float, val y: Float, val z: Float)
@@ -44,7 +45,9 @@ data class HandTelemetry(
     val isPinching: Boolean,
     val palmRollDeg: Float,
     val spreadCm: Float,
-    val fingerExtended: BooleanArray
+    val fingerExtended: BooleanArray,
+    val sheetState: SheetState,
+    val activeHoldLabel: String
 )
 
 data class FaceMeshSummary(
@@ -66,6 +69,7 @@ data class FaceTelemetry(
     val browRightLift: Float,
     val smileScore: Float,
     val smileHoldMs: Long,
+    val longBlinkHeldMs: Long,
     val headYaw: Float,
     val headPitch: Float,
     val sheetState: SheetState,

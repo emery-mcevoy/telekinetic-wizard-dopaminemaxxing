@@ -30,16 +30,17 @@ class ReelsAccessibilityService : AccessibilityService() {
 
         const val PREFS = "reels_gesture_prefs"
         const val KEY_CONTROL_MODE = "control_mode"
-        const val KEY_LIKE_Y = "like_y_v3_pct"          // calibrated: 42.0%
-        const val KEY_COMMENT_Y = "comment_y_v3_pct"    // calibrated: 50.0%
-        const val KEY_SEND_Y = "send_y_v3_pct"          // calibrated: 66.5%
-        const val KEY_SAVE_Y = "save_y_v3_pct"          // calibrated: 74.5%
-        const val KEY_RETURN_DELAY = "ret_delay"        // default: 210ms
-        const val KEY_DBL_BLINK_MS = "dbl_blink_v3_ms"  // default: 285ms
-        const val KEY_LIP_BLOCK = "lip_block_v3_pct"    // stricter default: 48%
-        const val KEY_IG_ONLY = "ig_only"               // default: true
+        const val KEY_LIKE_Y = "like_y_v3_pct"             // default: 42.0%
+        const val KEY_COMMENT_Y = "comment_y_v3_pct"       // default: 50.0%
+        const val KEY_SEND_Y = "send_y_v3_pct"             // default: 66.5%
+        const val KEY_SAVE_Y = "save_y_v3_pct"             // default: 74.5%
+        const val KEY_RETURN_DELAY = "ret_delay"           // default: 210ms
+        const val KEY_BLINK_DELTA = "blink_delta_v6_pct"   // very sensitive default: 11%
+        const val KEY_LONG_BLINK_MS = "long_blink_v6_ms"   // default: 500ms
+        const val KEY_LIP_BLOCK = "lip_block_v4_pct"       // default: 34%
+        const val KEY_COMMENT_SPAN = "comment_span_v4_pct" // default: 9%
+        const val KEY_IG_ONLY = "ig_only"                  // default: true
 
-        // Pixel-verified 3x2 Send sheet recipient avatar centers (left-to-right, top-to-bottom)
         private val SEND_GRID_SLOTS = arrayOf(
             0.165f to 0.525f, // #1 Row 1, Col 1
             0.500f to 0.525f, // #2 Row 1, Col 2
@@ -57,8 +58,8 @@ class ReelsAccessibilityService : AccessibilityService() {
     @Volatile var currentSheetState: SheetState = SheetState.NONE
         private set
 
-    // Tracks which account index (0..N-1) is currently selected on the Send List (-1 = none yet)
     @Volatile private var sendSelectedIndex: Int = -1
+    private var lastEventTreeCheckMs = 0L
 
     @Volatile private var cachedSaveSolidWhite: Boolean? = null
     @Volatile private var cachedSaveCheckedAtMs: Long = 0L
@@ -79,11 +80,17 @@ class ReelsAccessibilityService : AccessibilityService() {
             foregroundPkg = pkg
         }
         if (pkg == "com.instagram.android") {
-            val (w, h) = getScreenSize()
-            if (w > 0 && h > 0) {
-                rootInActiveWindow?.let { root ->
-                    detectSheetFromTree(root, w, h)?.let { treeState ->
-                        updateSheetState(treeState)
+            val now = SystemClock.elapsedRealtime()
+            if (event.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED ||
+                now - lastEventTreeCheckMs >= 200L
+            ) {
+                lastEventTreeCheckMs = now
+                val (w, h) = getScreenSize()
+                if (w > 0 && h > 0) {
+                    rootInActiveWindow?.let { root ->
+                        detectSheetFromTree(root, w, h)?.let { treeState ->
+                            updateSheetState(treeState)
+                        }
                     }
                 }
             }
@@ -107,7 +114,7 @@ class ReelsAccessibilityService : AccessibilityService() {
 
     fun getLiveSheetState(): SheetState {
         val now = SystemClock.elapsedRealtime()
-        cachedVisualSheet?.takeIf { now - cachedVisualSheetAtMs <= 850L }?.let { vis ->
+        cachedVisualSheet?.takeIf { now - cachedVisualSheetAtMs <= 800L }?.let { vis ->
             updateSheetState(vis)
             return vis
         }
@@ -123,14 +130,9 @@ class ReelsAccessibilityService : AccessibilityService() {
         return currentSheetState
     }
 
-    /**
-     * Inspects Instagram's Accessibility tree WITHOUT falsely assuming like_button means Comments are closed
-     * (because the shrunk Reel keeps like_button partially visible at y~0.40 above the Comments sheet!).
-     */
     private fun detectSheetFromTree(root: AccessibilityNodeInfo, w: Int, h: Int): SheetState? {
         if (root.packageName?.toString() != "com.instagram.android") return null
         return try {
-            // 1. Check explicit Comments sheet nodes ("Join the conversation...", composer, Reply)
             val commentIds = arrayOf(
                 "com.instagram.android:id/layout_comment_thread_edittext",
                 "com.instagram.android:id/comment_composer_edit_text",
@@ -145,9 +147,7 @@ class ReelsAccessibilityService : AccessibilityService() {
                 if (matches != null && matches.any { it.isVisibleToUser }) return SheetState.COMMENTS
             }
 
-            // 2. Check explicit Send sheet nodes ("Write a message...", "Copy link", "Snapchat", share sheet)
-            val sendPhrases = arrayOf("Write a message", "Copy link")
-            for (phrase in sendPhrases) {
+            for (phrase in arrayOf("Write a message", "Copy link")) {
                 val matches = root.findAccessibilityNodeInfosByText(phrase)
                 if (matches != null && matches.any { it.isVisibleToUser }) return SheetState.SEND
             }
@@ -157,7 +157,6 @@ class ReelsAccessibilityService : AccessibilityService() {
                     else {
                         val r = Rect()
                         node.getBoundsInScreen(r)
-                        // Bottom full-width blue "Send" button (centered horizontally at y > 0.80h)
                         r.centerY() > (h * 0.80f).toInt() && abs(r.centerX() - w / 2) < (w * 0.15f).toInt()
                     }
                 }
@@ -165,8 +164,6 @@ class ReelsAccessibilityService : AccessibilityService() {
                 return SheetState.SEND
             }
 
-            // 3. Only conclude SheetState.NONE if the LOWER right-rail Save bookmark (y > 0.65h) is exposed & visible
-            //    (when Comments or Send sheet is open, y=0.38..1.00 is covered by the bottom sheet!)
             val saveNodes = root.findAccessibilityNodeInfosByViewId("com.instagram.android:id/save_button")
             if (saveNodes != null && saveNodes.any { node ->
                     if (!node.isVisibleToUser) false
@@ -185,14 +182,10 @@ class ReelsAccessibilityService : AccessibilityService() {
         }
     }
 
-    /**
-     * Visually inspects the screen for Instagram's dark-gray bottom sheet header with the centered
-     * light-gray horizontal drag pill bar inside it (distinguishing COMMENTS vs SEND vs NONE).
-     */
     fun prefetchSheetStateVisually() {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return
         val now = SystemClock.elapsedRealtime()
-        if (now - cachedVisualSheetAtMs < 550L || screenshotInFlight.get()) return
+        if (now - cachedVisualSheetAtMs < 500L || screenshotInFlight.get()) return
         if (!screenshotInFlight.compareAndSet(false, true)) return
 
         try {
@@ -227,7 +220,7 @@ class ReelsAccessibilityService : AccessibilityService() {
 
     private fun resolveSheetThenRun(onResolved: (SheetState) -> Unit) {
         val now = SystemClock.elapsedRealtime()
-        cachedVisualSheet?.takeIf { now - cachedVisualSheetAtMs <= 800L }?.let { vis ->
+        cachedVisualSheet?.takeIf { now - cachedVisualSheetAtMs <= 750L }?.let { vis ->
             updateSheetState(vis)
             onResolved(vis)
             return
@@ -321,8 +314,8 @@ class ReelsAccessibilityService : AccessibilityService() {
             }
 
             var pillY = -1
-            val yStart = (bh * 0.30f).toInt()
-            val yEnd = (bh * 0.56f).toInt()
+            val yStart = (bh * 0.10f).toInt()
+            val yEnd = (bh * 0.58f).toInt()
 
             for (y in yStart..yEnd step 2) {
                 if (!isNeutralGray(swBmp.getPixel(cx, y), 125, 222, 22)) continue
@@ -343,7 +336,6 @@ class ReelsAccessibilityService : AccessibilityService() {
                 val centerFrac = ((leftX + rightX) * 0.5f) / bw.toFloat()
                 if (abs(centerFrac - 0.50f) > 0.045f) continue
 
-                // Verify dark gray sheet bar flanking left & right of the light-gray pill, plus below it
                 val flankXs = intArrayOf(
                     (bw * 0.20f).toInt(),
                     (bw * 0.32f).toInt(),
@@ -372,7 +364,6 @@ class ReelsAccessibilityService : AccessibilityService() {
 
             if (pillY == -1) return SheetState.NONE
 
-            // Distinguish SEND sheet (has lighter gray Search bar ~2.4%..4.0% below pill) vs COMMENTS sheet
             var searchHits = 0
             for (dyF in floatArrayOf(0.024f, 0.032f, 0.040f)) {
                 val sy = min(bh - 1, pillY + (bh * dyF).toInt())
@@ -425,6 +416,20 @@ class ReelsAccessibilityService : AccessibilityService() {
         }
     }
 
+    private fun closeCommentsToReel(w: Int, h: Int) {
+        updateSheetState(SheetState.NONE)
+        cachedVisualSheet = SheetState.NONE
+        cachedVisualSheetAtMs = SystemClock.elapsedRealtime()
+        dispatchTap(w * 0.500f, h * 0.220f, 30L)
+    }
+
+    private fun executeGentleLowerCommentScrollDown(w: Int, h: Int, prefs: android.content.SharedPreferences) {
+        val spanFrac = (prefs.getInt(KEY_COMMENT_SPAN, 9).coerceIn(4, 20)) / 100f
+        val startY = h * 0.81f
+        val endY = h * (0.81f - spanFrac)
+        dispatchStartToStopScroll(w * 0.50f, startY, endY)
+    }
+
     fun executeAction(action: ReelsAction) {
         if (action == ReelsAction.NONE) return
 
@@ -437,46 +442,32 @@ class ReelsAccessibilityService : AccessibilityService() {
         if (w <= 0 || h <= 0) return
 
         when (action) {
-            ReelsAction.SCROLL_OLD_UP -> {
-                updateSheetState(SheetState.NONE)
-                cachedVisualSheet = SheetState.NONE
-                cachedSaveSolidWhite = null
-                dispatchSwipe(w * 0.50f, h * 0.25f, w * 0.50f, h * 0.78f, 55L)
-            }
-            ReelsAction.SCROLL_NEW_DOWN -> {
-                updateSheetState(SheetState.NONE)
-                cachedVisualSheet = SheetState.NONE
-                cachedSaveSolidWhite = null
-                dispatchSwipe(w * 0.50f, h * 0.76f, w * 0.50f, h * 0.24f, 55L)
-            }
+            ReelsAction.SCROLL_NEW_DOWN,
             ReelsAction.BLINK_SCROLL_DOWN -> {
                 val sheet = getLiveSheetState()
                 when (sheet) {
-                    SheetState.SEND -> executeSendListSelectNext(w, h)
-                    SheetState.COMMENTS -> {
-                        // Start-to-stop zero-inertia 25% downward scroll through comments
-                        dispatchStartToStopScroll(w * 0.50f, h * 0.76f, h * 0.51f)
-                    }
+                    SheetState.SEND -> executeSendListStep(w, h, step = 1)
+                    SheetState.COMMENTS -> executeGentleLowerCommentScrollDown(w, h, prefs)
                     SheetState.NONE -> {
                         cachedSaveSolidWhite = null
                         dispatchSwipe(w * 0.50f, h * 0.76f, w * 0.50f, h * 0.24f, 55L)
                     }
                 }
             }
+
+            ReelsAction.SCROLL_OLD_UP,
             ReelsAction.BLINK_SCROLL_UP -> {
                 val sheet = getLiveSheetState()
                 when (sheet) {
-                    SheetState.SEND -> executeSendListSelectNext(w, h)
-                    SheetState.COMMENTS -> {
-                        // Start-to-stop zero-inertia 25% upward scroll through comments
-                        dispatchStartToStopScroll(w * 0.50f, h * 0.51f, h * 0.76f)
-                    }
+                    SheetState.SEND -> executeSendListStep(w, h, step = -1)
+                    SheetState.COMMENTS -> closeCommentsToReel(w, h)
                     SheetState.NONE -> {
                         cachedSaveSolidWhite = null
                         dispatchSwipe(w * 0.50f, h * 0.25f, w * 0.50f, h * 0.78f, 55L)
                     }
                 }
             }
+
             ReelsAction.LIKE_REEL -> {
                 val likeYPct = prefs.getFloat(KEY_LIKE_Y, 42.0f) / 100f
                 val target = findRightRailButton(w, h, "like_button", "Like")
@@ -484,27 +475,28 @@ class ReelsAccessibilityService : AccessibilityService() {
                 val y = target?.second ?: (h * likeYPct)
                 dispatchTap(x, y, 26L)
             }
+
             ReelsAction.TOGGLE_PLAY_PAUSE -> {
                 dispatchTap(w * 0.500f, h * 0.470f, 26L)
             }
+
             ReelsAction.TOGGLE_2X_SPEED -> {
                 val likeYPct = prefs.getFloat(KEY_LIKE_Y, 42.0f) / 100f
                 val likeTarget = findRightRailButton(w, h, "like_button", "Like")
                 val likeY = likeTarget?.second ?: (h * likeYPct)
                 val holdX = w * 0.945f
-                val holdY = max(h * 0.16f, likeY - h * 0.12f)
-                val slideEndY = min(likeY - h * 0.02f, holdY + h * 0.10f)
-                // Change 1: 0.6-second hold before sliding down!
-                dispatchHoldThenSlideDown(holdX, holdY, slideEndY, holdDurationMs = 610L)
+                // Brought down 15px from previous hold location, safely above the Like button!
+                val baseHoldY = max(h * 0.16f, likeY - h * 0.12f) + 15f
+                val holdY = min(likeY - 45f, baseHoldY)
+                val slideEndY = min(likeY - 12f, holdY + h * 0.095f)
+                // 1.5-second hold before sliding down without letting go!
+                dispatchHoldThenSlideDown(holdX, holdY, slideEndY, holdDurationMs = 1515L)
             }
+
             ReelsAction.TOGGLE_COMMENTS -> {
                 resolveSheetThenRun { sheet ->
                     if (sheet == SheetState.COMMENTS) {
-                        // Change 2: Leave comments by tapping the top Reels video content!
-                        updateSheetState(SheetState.NONE)
-                        cachedVisualSheet = SheetState.NONE
-                        cachedVisualSheetAtMs = SystemClock.elapsedRealtime()
-                        dispatchTap(w * 0.500f, h * 0.220f, 30L)
+                        closeCommentsToReel(w, h)
                     } else {
                         val commentYPct = prefs.getFloat(KEY_COMMENT_Y, 50.0f) / 100f
                         val target = findRightRailButton(w, h, "comment_button", "Comment")
@@ -517,10 +509,10 @@ class ReelsAccessibilityService : AccessibilityService() {
                     }
                 }
             }
+
             ReelsAction.TOGGLE_SEND_LIST -> {
                 resolveSheetThenRun { sheet ->
                     if (sheet == SheetState.SEND) {
-                        // Deactivate Send List by tapping Reels content in top half of screen
                         updateSheetState(SheetState.NONE)
                         cachedVisualSheet = SheetState.NONE
                         cachedVisualSheetAtMs = SystemClock.elapsedRealtime()
@@ -539,26 +531,28 @@ class ReelsAccessibilityService : AccessibilityService() {
                     }
                 }
             }
+
             ReelsAction.SEND_SELECT_NEXT -> {
-                executeSendListSelectNext(w, h)
+                executeSendListStep(w, h, step = 1)
             }
-            ReelsAction.SEND_CONFIRM_SMILE -> {
-                executeSendConfirmSmile(w, h)
+
+            ReelsAction.SEND_SELECT_PREV -> {
+                executeSendListStep(w, h, step = -1)
             }
+
+            ReelsAction.SEND_CONFIRM -> {
+                executeSendConfirm(w, h)
+            }
+
             ReelsAction.SAVE_AND_RETURN -> {
                 executeSmartSaveOrUnsave(w, h, prefs)
             }
+
             ReelsAction.NONE -> Unit
         }
     }
 
-    /**
-     * On the Send List ONLY:
-     * - First blink: taps Account #1 once.
-     * - Subsequent blinks: taps currently selected account once (to deselect), then taps the next
-     *   account (left-to-right, top-to-bottom) to select it (2 taps in different spots).
-     */
-    private fun executeSendListSelectNext(w: Int, h: Int) {
+    private fun executeSendListStep(w: Int, h: Int, step: Int) {
         val slots = SEND_GRID_SLOTS
         val prevIdx = sendSelectedIndex
         if (prevIdx < 0) {
@@ -567,28 +561,21 @@ class ReelsAccessibilityService : AccessibilityService() {
             dispatchTap(w * fx, h * fy, 30L)
         } else {
             val curIdx = prevIdx.coerceIn(0, slots.size - 1)
-            val nextIdx = (curIdx + 1) % slots.size
+            val nextIdx = (curIdx + step + slots.size) % slots.size
             sendSelectedIndex = nextIdx
             val (curX, curY) = slots[curIdx]
             val (nextX, nextY) = slots[nextIdx]
 
-            // Tap 1: deselect current account
             dispatchTap(w * curX, h * curY, 28L)
-            // Tap 2: select next account after short 115ms settle gap
             mainHandler.postDelayed({
                 dispatchTap(w * nextX, h * nextY, 28L)
             }, 115L)
         }
     }
 
-    /**
-     * Triggered after smiling continuously for 1.0 full second while Send List is open:
-     * Taps the bottom blue "Send" button once.
-     */
-    private fun executeSendConfirmSmile(w: Int, h: Int) {
+    private fun executeSendConfirm(w: Int, h: Int) {
         if (currentSheetState != SheetState.SEND && getLiveSheetState() != SheetState.SEND) return
 
-        // Prefer dynamic "Send" button bounds if exposed, else calibrated bottom button (0.500w, 0.889h)
         var sendX = w * 0.500f
         var sendY = h * 0.889f
         var hasVisibleSendButton = (sendSelectedIndex >= 0)
@@ -622,10 +609,6 @@ class ReelsAccessibilityService : AccessibilityService() {
         dispatchTap(sendX, sendY, 32L)
     }
 
-    /**
-     * Change 6: Start-to-stop scroll with ZERO terminal velocity so fling inertia never sends
-     * comments flying! Glides smoothly over 215ms and holds motionless at endY for 135ms before lift.
-     */
     private fun dispatchStartToStopScroll(x: Float, startY: Float, endY: Float) {
         val midY = startY + (endY - startY) * 0.72f
         val glidePath = Path().apply {
@@ -633,17 +616,16 @@ class ReelsAccessibilityService : AccessibilityService() {
             lineTo(x, midY)
             lineTo(x, endY)
         }
-        val glideStroke = GestureDescription.StrokeDescription(glidePath, 0L, 215L, true)
+        val glideStroke = GestureDescription.StrokeDescription(glidePath, 0L, 205L, true)
         dispatchGesture(
             GestureDescription.Builder().addStroke(glideStroke).build(),
             object : GestureResultCallback() {
                 override fun onCompleted(gestureDescription: GestureDescription?) {
-                    // Hold stationary at endY for 135ms (> VelocityTracker's 100ms window) -> 0 px/s velocity!
                     val brakePath = Path().apply {
                         moveTo(x, endY)
                         lineTo(x, endY)
                     }
-                    val brakeStroke = glideStroke.continueStroke(brakePath, 0L, 135L, false)
+                    val brakeStroke = glideStroke.continueStroke(brakePath, 0L, 140L, false)
                     dispatchGesture(
                         GestureDescription.Builder().addStroke(brakeStroke).build(),
                         null,

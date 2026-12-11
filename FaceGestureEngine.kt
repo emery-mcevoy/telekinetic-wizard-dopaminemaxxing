@@ -8,7 +8,8 @@ import kotlin.math.max
 import kotlin.math.min
 
 class FaceGestureEngine(
-    private val getDoubleBlinkWindowMs: () -> Long,
+    private val getLongBlinkMs: () -> Long,
+    private val getBlinkDeltaThreshold: () -> Float,
     private val getLipBlockThreshold: () -> Float,
     private val getCurrentSheetState: () -> SheetState,
     private val onPrewarmSheetCheck: () -> Unit,
@@ -41,12 +42,13 @@ class FaceGestureEngine(
     private var totalCount = 0
     @Volatile var latestAlert: GestureAlert? = null
 
-    // Rolling neutral resting baselines (calibrates automatically to user's resting face)
+    // Rolling neutral resting baselines
     private var baselineInitialized = false
     private var neutralYaw = 0f
     private var neutralPitch = 0f
-    private var neutralMouthCenterDist = 0.85f
-    private var neutralShrug = 0.22f
+    private var neutralNoseLipRatio = 0.24f
+    private var neutralShrugLower = 0.16f
+    private var neutralShrugUpper = 0.12f
     private var neutralBrowL = 0.08f
     private var neutralBrowR = 0.08f
     private var neutralBrowInner = 0.08f
@@ -54,26 +56,17 @@ class FaceGestureEngine(
     private var neutralGeomBrowR = 0.18f
     private var neutralOpenEarL = 0.28f
     private var neutralOpenEarR = 0.28f
+    private var restingBlinkBaseline = 0.05f
+    private var prevSensBlink = 0.05f
 
-    // 1. Stricter Mouth-Center Upward Blink Guard
+    // 1. Balanced Mouth-Up Blink Guard
     private var blinkBlockedUntil = 0L
 
-    // 2. High-precision fast Double-Blink vs Single-Blink state (with conservative single-blink tiebreaker)
-    private var eyesCurrentlyClosed = false
-    private var eyeClosedSince = 0L
-    private var curClosurePeak1 = 0f
-    private var curClosurePeak1At = 0L
-    private var curClosureValleyMin = 1f
-    private var curClosurePeak2 = 0f
-    private var curClosurePeak2At = 0L
-    private var curClosureMinBothEyes = 0f
-
-    private var pendingSingleBlinkOpenAt = 0L
-    private var interBlinkValleyMin = 1f
-    private var secondBlinkConfirmActive = false
-    private var secondBlinkStartAt = 0L
-    private var secondBlinkPeak = 0f
-    private var secondBlinkMinBothEyes = 0f
+    // 2. Ultra-Sensitive Blink + 0.5s Long-Blink State Machine (zero post-blink delay!)
+    private var eyesClosedNow = false
+    private var closedStartedAt = 0L
+    private var closurePeakScore = 0f
+    private var actionFiredThisClosure = false
     private var blinkCooldownUntil = 0L
 
     // 3. Eye-gaze Look Left -> Look Right (Save / Unsave)
@@ -81,7 +74,7 @@ class FaceGestureEngine(
     private var saveCooldownUntil = 0L
     private var lastSavePrewarmAt = 0L
 
-    // 4. 1-Eyebrow (Send List) vs 2-Eyebrow (2x Speed) classifier
+    // 4. 1-Eyebrow (relaxed) vs 2-Eyebrow (2x speed) classifier
     private var browEvalStartAt = 0L
     private var browPeakL = 0f
     private var browPeakR = 0f
@@ -104,9 +97,10 @@ class FaceGestureEngine(
     fun resetState() {
         samples.clear()
         baselineInitialized = false
-        eyesCurrentlyClosed = false
-        pendingSingleBlinkOpenAt = 0L
-        secondBlinkConfirmActive = false
+        eyesClosedNow = false
+        closedStartedAt = 0L
+        closurePeakScore = 0f
+        actionFiredThisClosure = false
         lookLeftArmedAt = 0L
         browEvalStartAt = 0L
         browLatched = false
@@ -135,7 +129,9 @@ class FaceGestureEngine(
         val activeSheet = getCurrentSheetState()
 
         if (faces.isEmpty()) {
-            checkPendingSingleBlinkTimeout(nowMs, false, activeSheet)
+            eyesClosedNow = false
+            closedStartedAt = 0L
+            actionFiredThisClosure = false
             smileStartAt = 0L
             val alert = latestAlert?.takeIf { nowMs - it.timestampMs <= 1250L }
             return TelemetryFrame(
@@ -154,6 +150,7 @@ class FaceGestureEngine(
                     browRightLift = 0f,
                     smileScore = 0f,
                     smileHoldMs = 0L,
+                    longBlinkHeldMs = 0L,
                     headYaw = 0f,
                     headPitch = 0f,
                     sheetState = activeSheet,
@@ -218,6 +215,7 @@ class FaceGestureEngine(
         val noseTip = lms[1]
         val glabella = lms[168]
         val noseBase = lms[2]
+        val upperLipTop = lms[0]
 
         val cheekSpan = max(0.05f, hypot(rightCheek.x() - leftCheek.x(), rightCheek.y() - leftCheek.y()))
         val midCheekX = (leftCheek.x() + rightCheek.x()) * 0.5f
@@ -227,41 +225,44 @@ class FaceGestureEngine(
         val rawPitch = (noseTip.y() - midCheekY) / cheekSpan
         val noseBridgeLen = max(0.025f, hypot(noseBase.x() - glabella.x(), noseBase.y() - glabella.y()))
 
-        // --- 2. Smile & Stricter Mouth-Center Upward Blink Guard ---
+        val mouthCenterTopX = (upperLipTop.x() + lms[13].x()) * 0.5f
+        val mouthCenterTopY = (upperLipTop.y() + lms[13].y()) * 0.5f
+        val curNoseLipRatio = hypot(mouthCenterTopX - noseBase.x(), mouthCenterTopY - noseBase.y()) / noseBridgeLen
+
+        // --- 2. Blendshapes + High-Gain Geometric EAR for VERY Sensitive Blink Detection ---
         val smileScore = (b("mouthSmileLeft") + b("mouthSmileRight")) * 0.5f
         val jawOpen = b("jawOpen")
         val pucker = b("mouthPucker")
+        val shrugLower = b("mouthShrugLower")
+        val shrugUpper = b("mouthShrugUpper")
 
-        // Center of mouth vertical distance from upper nose bridge (168):
-        // Uses central lip landmarks (0 upper philtrum, 13 upper inner, 14 lower inner, 17 lower lip center)
-        val mouthCenterX = (lms[0].x() + lms[13].x() + lms[14].x() + lms[17].x()) * 0.25f
-        val mouthCenterY = (lms[0].y() + lms[13].y() + lms[14].y() + lms[17].y()) * 0.25f
-        val curMouthCenterDist = hypot(mouthCenterX - glabella.x(), mouthCenterY - glabella.y()) / noseBridgeLen
-        val rawShrug = b("mouthShrugLower") * 0.65f + b("mouthShrugUpper") * 0.35f
-
-        // --- 3. Zero-lag Geometric EAR + Blendshape Blink Signal ---
-        // Anatomical right eye (33..133, 159/145) & left eye (362..263, 386/374)
+        // 3-pair vertical eyelid aperture per eye for ultra-clean EAR sensitivity
         val rEyeW = max(0.008f, hypot(lms[133].x() - lms[33].x(), lms[133].y() - lms[33].y()))
-        val rEyeH = (hypot(lms[159].x() - lms[145].x(), lms[159].y() - lms[145].y()) +
-            hypot(lms[158].x() - lms[153].x(), lms[158].y() - lms[153].y())) * 0.5f
+        val rEyeH = (
+            hypot(lms[159].x() - lms[145].x(), lms[159].y() - lms[145].y()) +
+            hypot(lms[158].x() - lms[153].x(), lms[158].y() - lms[153].y()) +
+            hypot(lms[160].x() - lms[144].x(), lms[160].y() - lms[144].y())
+        ) / 3f
         val curEarR = rEyeH / rEyeW
 
         val lEyeW = max(0.008f, hypot(lms[263].x() - lms[362].x(), lms[263].y() - lms[362].y()))
-        val lEyeH = (hypot(lms[386].x() - lms[374].x(), lms[386].y() - lms[374].y()) +
-            hypot(lms[385].x() - lms[380].x(), lms[385].y() - lms[380].y())) * 0.5f
+        val lEyeH = (
+            hypot(lms[386].x() - lms[374].x(), lms[386].y() - lms[374].y()) +
+            hypot(lms[385].x() - lms[380].x(), lms[385].y() - lms[380].y()) +
+            hypot(lms[387].x() - lms[373].x(), lms[387].y() - lms[373].y())
+        ) / 3f
         val curEarL = lEyeH / lEyeW
 
-        val blinkL = b("eyeBlinkLeft")
-        val blinkR = b("eyeBlinkRight")
-        val blendAvgBlink = (blinkL + blinkR) * 0.5f
+        val rawBlinkL = b("eyeBlinkLeft")
+        val rawBlinkR = b("eyeBlinkRight")
 
-        // --- 4. Left vs Right Eyebrow Lift (Blendshape + Geometric Brow-to-Eye Height) ---
+        // Eyebrows
         val rEyeCenterY = (lms[33].y() + lms[133].y()) * 0.5f
         val lEyeCenterY = (lms[362].y() + lms[263].y()) * 0.5f
         val rBrowY = (lms[105].y() + lms[66].y()) * 0.5f
         val lBrowY = (lms[334].y() + lms[296].y()) * 0.5f
-        val curGeomBrowR = (rEyeCenterY - rBrowY) / cheekSpan // subject's right brow
-        val curGeomBrowL = (lEyeCenterY - lBrowY) / cheekSpan // subject's left brow
+        val curGeomBrowR = (rEyeCenterY - rBrowY) / cheekSpan
+        val curGeomBrowL = (lEyeCenterY - lBrowY) / cheekSpan
 
         val rawBrowOuterL = b("browOuterUpLeft")
         val rawBrowOuterR = b("browOuterUpRight")
@@ -270,17 +271,18 @@ class FaceGestureEngine(
         if (!baselineInitialized) {
             neutralYaw = rawYaw
             neutralPitch = rawPitch
-            neutralMouthCenterDist = curMouthCenterDist
-            neutralShrug = min(0.38f, rawShrug)
+            neutralNoseLipRatio = curNoseLipRatio
+            neutralShrugLower = min(0.32f, shrugLower)
+            neutralShrugUpper = min(0.28f, shrugUpper)
             neutralBrowL = min(0.20f, rawBrowOuterL)
             neutralBrowR = min(0.20f, rawBrowOuterR)
             neutralBrowInner = min(0.20f, rawBrowInner)
             neutralGeomBrowL = curGeomBrowL
             neutralGeomBrowR = curGeomBrowR
-            if (blendAvgBlink < 0.20f) {
-                neutralOpenEarL = curEarL.coerceIn(0.18f, 0.42f)
-                neutralOpenEarR = curEarR.coerceIn(0.18f, 0.42f)
-            }
+            neutralOpenEarL = curEarL.coerceIn(0.14f, 0.45f)
+            neutralOpenEarR = curEarR.coerceIn(0.14f, 0.45f)
+            restingBlinkBaseline = min(0.18f, (rawBlinkL + rawBlinkR) * 0.5f)
+            prevSensBlink = restingBlinkBaseline
             baselineInitialized = true
         }
 
@@ -293,70 +295,76 @@ class FaceGestureEngine(
         val yawVel = if (prevSample != null) (rawYaw - prevSample.yaw) / dtPrevSec else 0f
         val pitchVel = if (prevSample != null) (rawPitch - prevSample.pitch) / dtPrevSec else 0f
 
-        // Compute Mouth-Center Upward Lift relative to resting neutral face:
-        // Requires BOTH upward geometric displacement of the center of the mouth AND shrug activation!
-        val mouthUpDelta = neutralMouthCenterDist - curMouthCenterDist
-        val geomMouthUpScore = max(0f, mouthUpDelta * 3.1f)
-        val shrugDeltaScore = max(0f, (rawShrug - neutralShrug) * 1.45f)
-
-        val lipsUpScore = if (jawOpen > 0.18f || smileScore > 0.36f || pucker > 0.72f || geomMouthUpScore < 0.13f) {
+        // Balanced mouth-up blink guard (default 34%)
+        val geomLipLift = max(0f, (neutralNoseLipRatio - curNoseLipRatio) * 3.6f)
+        val shrugLift = max(
+            max(0f, shrugLower - neutralShrugLower) * 1.25f,
+            max(0f, shrugUpper - neutralShrugUpper) * 1.10f
+        )
+        val hasIntentionalUpwardMove = geomLipLift >= 0.045f || shrugLift >= 0.16f
+        val lipsUpScore = if (jawOpen > 0.22f || smileScore > 0.42f || pucker > 0.76f || !hasIntentionalUpwardMove) {
             0f
         } else {
-            (geomMouthUpScore * 0.62f + shrugDeltaScore * 0.38f).coerceIn(0f, 1f)
+            max(geomLipLift * 0.90f + shrugLift * 0.30f, min(shrugLift, geomLipLift * 1.8f + 0.12f))
+                .coerceIn(0f, 1f)
         }
 
         val lipThresh = getLipBlockThreshold()
         if (lipsUpScore >= lipThresh) {
-            blinkBlockedUntil = nowMs + 130L
+            blinkBlockedUntil = nowMs + 140L
         }
         val blinkBlocked = nowMs < blinkBlockedUntil
         if (blinkBlocked) {
-            pendingSingleBlinkOpenAt = 0L
-            secondBlinkConfirmActive = false
-            eyesCurrentlyClosed = false
+            eyesClosedNow = false
+            closedStartedAt = 0L
+            actionFiredThisClosure = true
         }
 
-        // Adapt resting baselines smoothly when face is calm & neutral
-        if (abs(yawVel) < 0.22f && abs(pitchVel) < 0.22f) {
+        // High-gain EAR closure: even a 38% drop in vertical eyelid gap reaches 1.0!
+        val earCloseL = ((neutralOpenEarL - curEarL) / max(0.045f, neutralOpenEarL * 0.38f)).coerceIn(0f, 1f)
+        val earCloseR = ((neutralOpenEarR - curEarR) / max(0.045f, neutralOpenEarR * 0.38f)).coerceIn(0f, 1f)
+        val sensBlinkL = max(rawBlinkL, earCloseL)
+        val sensBlinkR = max(rawBlinkR, earCloseR)
+        // Weighted toward stronger eye so camera angle / hair / glasses never suppress a real blink
+        val sensBlinkComposite = max(sensBlinkL, sensBlinkR) * 0.60f + min(sensBlinkL, sensBlinkR) * 0.40f
+        val frameBlinkRise = sensBlinkComposite - prevSensBlink
+        prevSensBlink = sensBlinkComposite
+
+        // Adapt open-eye baselines ONLY while eyes are clearly open and head is steady
+        if (!eyesClosedNow && abs(yawVel) < 0.22f && abs(pitchVel) < 0.22f) {
             neutralYaw = neutralYaw * 0.96f + rawYaw * 0.04f
             neutralPitch = neutralPitch * 0.96f + rawPitch * 0.04f
 
-            if (jawOpen < 0.12f && smileScore < 0.22f && lipsUpScore < lipThresh * 0.55f) {
-                neutralMouthCenterDist = neutralMouthCenterDist * 0.97f + curMouthCenterDist * 0.03f
-                neutralShrug = neutralShrug * 0.97f + rawShrug * 0.03f
+            if (jawOpen < 0.12f && smileScore < 0.22f && lipsUpScore < lipThresh * 0.50f) {
+                neutralNoseLipRatio = neutralNoseLipRatio * 0.975f + curNoseLipRatio * 0.025f
+                neutralShrugLower = neutralShrugLower * 0.975f + shrugLower * 0.025f
+                neutralShrugUpper = neutralShrugUpper * 0.975f + shrugUpper * 0.025f
             }
-            if (!browLatched && browEvalStartAt == 0L && rawBrowOuterL < 0.28f && rawBrowOuterR < 0.28f && rawBrowInner < 0.28f) {
+            if (!browLatched && browEvalStartAt == 0L &&
+                rawBrowOuterL < 0.25f && rawBrowOuterR < 0.25f && rawBrowInner < 0.25f
+            ) {
                 neutralBrowL = neutralBrowL * 0.97f + rawBrowOuterL * 0.03f
                 neutralBrowR = neutralBrowR * 0.97f + rawBrowOuterR * 0.03f
                 neutralBrowInner = neutralBrowInner * 0.97f + rawBrowInner * 0.03f
                 neutralGeomBrowL = neutralGeomBrowL * 0.97f + curGeomBrowL * 0.03f
                 neutralGeomBrowR = neutralGeomBrowR * 0.97f + curGeomBrowR * 0.03f
             }
-            if (blendAvgBlink < 0.14f) {
-                neutralOpenEarL = neutralOpenEarL * 0.97f + curEarL.coerceIn(0.16f, 0.44f) * 0.03f
-                neutralOpenEarR = neutralOpenEarR * 0.97f + curEarR.coerceIn(0.16f, 0.44f) * 0.03f
+            if (frameBlinkRise < 0.03f && (rawBlinkL + rawBlinkR) * 0.5f < 0.22f) {
+                // Fast expand upward if eyes open wider; gentle drift if eyes relax slightly
+                val alphaL = if (curEarL > neutralOpenEarL) 0.12f else 0.025f
+                val alphaR = if (curEarR > neutralOpenEarR) 0.12f else 0.025f
+                neutralOpenEarL = neutralOpenEarL * (1f - alphaL) + curEarL.coerceIn(0.13f, 0.46f) * alphaL
+                neutralOpenEarR = neutralOpenEarR * (1f - alphaR) + curEarR.coerceIn(0.13f, 0.46f) * alphaR
+                restingBlinkBaseline = (restingBlinkBaseline * 0.95f + sensBlinkComposite * 0.05f).coerceIn(0.01f, 0.22f)
             }
         }
 
-        // Per-brow lift signals (combining blendshape delta + geometric brow-to-eye lift)
-        val geomLiftL = max(0f, (curGeomBrowL - neutralGeomBrowL) * 6.0f)
-        val geomLiftR = max(0f, (curGeomBrowR - neutralGeomBrowR) * 6.0f)
+        // Per-brow lift signals
+        val geomLiftL = max(0f, (curGeomBrowL - neutralGeomBrowL) * 7.2f)
+        val geomLiftR = max(0f, (curGeomBrowR - neutralGeomBrowR) * 7.2f)
         val liftL = max(max(0f, rawBrowOuterL - neutralBrowL), geomLiftL)
         val liftR = max(max(0f, rawBrowOuterR - neutralBrowR), geomLiftR)
         val liftInner = max(0f, rawBrowInner - neutralBrowInner)
-
-        // Fast zero-lag blink signal combining blendshapes and geometric EAR
-        val geomCloseL = ((neutralOpenEarL - curEarL) / max(0.08f, neutralOpenEarL * 0.62f)).coerceIn(0f, 1f)
-        val geomCloseR = ((neutralOpenEarR - curEarR) / max(0.08f, neutralOpenEarR * 0.62f)).coerceIn(0f, 1f)
-        val geomCloseAvg = (geomCloseL + geomCloseR) * 0.5f
-
-        // Use geometric EAR openness to catch rapid mid-double-blink reopenings without lag!
-        val fastBlinkSig = if (geomCloseAvg < blendAvgBlink - 0.12f) {
-            (blendAvgBlink * 0.40f + geomCloseAvg * 0.60f)
-        } else {
-            max(blendAvgBlink, geomCloseAvg * 0.88f)
-        }
-        val minBothEyes = min(max(blinkL, geomCloseL * 0.85f), max(blinkR, geomCloseR * 0.85f))
 
         // Horizontal Eye Gaze
         val lookUserLeft = (b("eyeLookOutLeft") + b("eyeLookInRight")) * 0.5f
@@ -390,8 +398,8 @@ class FaceGestureEngine(
         evaluateFacialGestures(
             now = nowMs,
             activeSheet = activeSheet,
-            fastBlinkSig = fastBlinkSig,
-            minBothEyes = minBothEyes,
+            sensBlinkComposite = sensBlinkComposite,
+            frameBlinkRise = frameBlinkRise,
             blinkBlocked = blinkBlocked,
             gazeX = gazeX,
             liftL = liftL,
@@ -406,6 +414,10 @@ class FaceGestureEngine(
 
         val smileHoldDuration = if (activeSheet == SheetState.SEND && smileStartAt > 0L) {
             nowMs - smileStartAt
+        } else 0L
+
+        val longBlinkHeldMs = if (eyesClosedNow && closedStartedAt > 0L) {
+            nowMs - closedStartedAt
         } else 0L
 
         val faceTelem = if (computeFullTelemetry) {
@@ -430,8 +442,8 @@ class FaceGestureEngine(
             FaceTelemetry(
                 faceCount = faces.size,
                 pilotAreaPct = maxArea * 100f,
-                blinkLeft = blinkL,
-                blinkRight = blinkR,
+                blinkLeft = sensBlinkL,
+                blinkRight = sensBlinkR,
                 lipsUpScore = lipsUpScore,
                 blinkBlocked = blinkBlocked,
                 gazeX = gazeX,
@@ -440,6 +452,7 @@ class FaceGestureEngine(
                 browRightLift = liftR,
                 smileScore = smileScore,
                 smileHoldMs = smileHoldDuration,
+                longBlinkHeldMs = longBlinkHeldMs,
                 headYaw = relYaw,
                 headPitch = relPitch,
                 sheetState = activeSheet,
@@ -460,14 +473,14 @@ class FaceGestureEngine(
         )
     }
 
-    private fun fireSingleBlinkForContext(now: Long, sheet: SheetState) {
-        blinkCooldownUntil = now + 200L
-        when (sheet) {
+    private fun fireShortBlinkAction(now: Long, activeSheet: SheetState) {
+        blinkCooldownUntil = now + 130L
+        when (activeSheet) {
             SheetState.SEND -> {
                 emit("BLINK · NEXT RECIPIENT", "FACE", ReelsAction.SEND_SELECT_NEXT, now)
             }
             SheetState.COMMENTS -> {
-                emit("BLINK · COMMENTS DOWN 25%", "FACE", ReelsAction.BLINK_SCROLL_DOWN, now)
+                emit("BLINK · COMMENTS DOWN", "FACE", ReelsAction.BLINK_SCROLL_DOWN, now)
             }
             SheetState.NONE -> {
                 emit("BLINK · NEW REEL (DOWN)", "FACE", ReelsAction.BLINK_SCROLL_DOWN, now)
@@ -475,43 +488,26 @@ class FaceGestureEngine(
         }
     }
 
-    private fun fireDoubleBlinkForContext(now: Long, sheet: SheetState) {
-        blinkCooldownUntil = now + 360L
-        when (sheet) {
+    private fun fireLongBlinkAction(now: Long, activeSheet: SheetState) {
+        blinkCooldownUntil = now + 220L
+        when (activeSheet) {
             SheetState.SEND -> {
-                // On Send List only, blinking advances recipient selection cleanly
-                emit("BLINK · NEXT RECIPIENT", "FACE", ReelsAction.SEND_SELECT_NEXT, now)
+                emit("LONG BLINK · PREV RECIPIENT", "FACE", ReelsAction.SEND_SELECT_PREV, now)
             }
             SheetState.COMMENTS -> {
-                emit("2X BLINK · COMMENTS UP 25%", "FACE", ReelsAction.BLINK_SCROLL_UP, now)
+                emit("LONG BLINK · CLOSE COMMENTS", "FACE", ReelsAction.BLINK_SCROLL_UP, now)
             }
             SheetState.NONE -> {
-                emit("2X BLINK · OLD REEL (UP)", "FACE", ReelsAction.BLINK_SCROLL_UP, now)
+                emit("LONG BLINK · OLD REEL (UP)", "FACE", ReelsAction.BLINK_SCROLL_UP, now)
             }
         }
-    }
-
-    private fun checkPendingSingleBlinkTimeout(now: Long, blinkBlocked: Boolean, sheet: SheetState): Boolean {
-        if (pendingSingleBlinkOpenAt <= 0L || secondBlinkConfirmActive) return false
-        if (blinkBlocked) {
-            pendingSingleBlinkOpenAt = 0L
-            return false
-        }
-        // On the Send List, single blink doesn't need to wait for double-blink disambiguation!
-        val waitMs = if (sheet == SheetState.SEND) 40L else getDoubleBlinkWindowMs()
-        if (now - pendingSingleBlinkOpenAt >= waitMs) {
-            pendingSingleBlinkOpenAt = 0L
-            fireSingleBlinkForContext(now, sheet)
-            return true
-        }
-        return false
     }
 
     private fun evaluateFacialGestures(
         now: Long,
         activeSheet: SheetState,
-        fastBlinkSig: Float,
-        minBothEyes: Float,
+        sensBlinkComposite: Float,
+        frameBlinkRise: Float,
         blinkBlocked: Boolean,
         gazeX: Float,
         liftL: Float,
@@ -523,24 +519,23 @@ class FaceGestureEngine(
         yawVel: Float,
         pitchVel: Float
     ) {
-        val headMovingFast = abs(yawVel) > 0.55f || abs(pitchVel) > 0.55f
+        val headMovingFast = abs(yawVel) > 0.70f || abs(pitchVel) > 0.70f
 
         // 0. SMILE FOR 1 FULL SECOND ON SEND LIST ONLY -> Hit Send Button Once
         if (activeSheet == SheetState.SEND) {
-            if (smileScore >= 0.50f) {
+            if (smileScore >= 0.48f) {
                 if (smileStartAt == 0L) {
                     smileStartAt = now
                 } else if (!smileFiredForHold && now - smileStartAt >= 1000L) {
                     smileFiredForHold = true
-                    emit("1S SMILE · SEND REEL", "FACE", ReelsAction.SEND_CONFIRM_SMILE, now)
+                    emit("1S SMILE · SEND REEL", "FACE", ReelsAction.SEND_CONFIRM, now)
                     return
                 }
-            } else if (smileScore < 0.32f) {
+            } else if (smileScore < 0.30f) {
                 smileStartAt = 0L
                 smileFiredForHold = false
             }
         } else {
-            // Smiling when Send List is NOT active does nothing
             smileStartAt = 0L
             smileFiredForHold = false
         }
@@ -563,8 +558,8 @@ class FaceGestureEngine(
                     shakeLeftPeakAt = 0L
                     shakeRightPeakAt = 0L
                     lookLeftArmedAt = 0L
-                    pendingSingleBlinkOpenAt = 0L
-                    secondBlinkConfirmActive = false
+                    eyesClosedNow = false
+                    actionFiredThisClosure = true
                     shakeCooldownUntil = now + 800L
                     val closing = (activeSheet == SheetState.COMMENTS)
                     emit(
@@ -580,7 +575,7 @@ class FaceGestureEngine(
         if (shakeLeftPeakAt > 0L && now - shakeLeftPeakAt > 780L) shakeLeftPeakAt = 0L
         if (shakeRightPeakAt > 0L && now - shakeRightPeakAt > 780L) shakeRightPeakAt = 0L
 
-        // B. NOD (Up or Down) -> Press Like Button (only when not in Send/Comments sheet)
+        // B. NOD (Up or Down) -> Press Like Button (main Reel screen)
         if (activeSheet == SheetState.NONE && now >= nodCooldownUntil && abs(relYaw) < 0.11f && abs(yawVel) < 0.45f) {
             val refPitchSample = samples.firstOrNull { now - it.t in 45L..175L }
             if (refPitchSample != null) {
@@ -591,8 +586,8 @@ class FaceGestureEngine(
 
                 if (abs(dPitch) > 0.082f && abs(vPitch) > 0.72f && dYaw < abs(dPitch) * 0.70f) {
                     nodCooldownUntil = now + 680L
-                    pendingSingleBlinkOpenAt = 0L
-                    secondBlinkConfirmActive = false
+                    eyesClosedNow = false
+                    actionFiredThisClosure = true
                     val dir = if (dPitch > 0f) "DOWN" else "UP"
                     emit("NOD $dir · LIKE REEL", "FACE", ReelsAction.LIKE_REEL, now)
                     return
@@ -600,9 +595,9 @@ class FaceGestureEngine(
             }
         }
 
-        // C. LOOK LEFT, THEN LOOK RIGHT -> Save & Return / Unsave (when not in Send/Comments sheet)
+        // C. LOOK LEFT, THEN LOOK RIGHT -> Save & Return / Unsave
         val headSteadyForGaze = abs(relYaw) < 0.105f && abs(yawVel) < 0.40f && abs(pitchVel) < 0.42f
-        if (activeSheet == SheetState.NONE && headSteadyForGaze && fastBlinkSig < 0.38f && now >= saveCooldownUntil) {
+        if (activeSheet == SheetState.NONE && headSteadyForGaze && !eyesClosedNow && now >= saveCooldownUntil) {
             if (gazeX < -0.31f) {
                 lookLeftArmedAt = now
                 if (now - lastSavePrewarmAt > 850L) {
@@ -621,13 +616,12 @@ class FaceGestureEngine(
         }
 
         // D. EYEBROW CLASSIFIER:
-        //    - BOTH Eyebrows Raised -> Toggle 2x Speed (0.6s hold + slide down)
+        //    - BOTH Eyebrows Raised -> 2x Speed (1.5s hold + slide down)
         //    - ONE Eyebrow Raised ONLY -> Open / Close Send List
         val maxSideLift = max(liftL, liftR)
-        val minSideLift = min(liftL, liftR)
 
-        if (!headMovingFast && fastBlinkSig < 0.38f) {
-            if (!browLatched && now >= browCooldownUntil && (maxSideLift >= 0.25f || liftInner >= 0.32f)) {
+        if (!headMovingFast && !eyesClosedNow) {
+            if (!browLatched && now >= browCooldownUntil && (maxSideLift >= 0.145f || liftInner >= 0.32f)) {
                 if (browEvalStartAt == 0L) {
                     browEvalStartAt = now
                     browPeakL = liftL
@@ -642,7 +636,7 @@ class FaceGestureEngine(
                     browPeakR = max(browPeakR, liftR)
                     browPeakInner = max(browPeakInner, liftInner)
 
-                    if (now - browEvalStartAt >= 95L) {
+                    if (now - browEvalStartAt >= 85L) {
                         val pMax = max(browPeakL, browPeakR)
                         val pMin = min(browPeakL, browPeakR)
                         val pDiff = abs(browPeakL - browPeakR)
@@ -650,15 +644,15 @@ class FaceGestureEngine(
                         val isBothBrows = (pMin >= 0.24f && pDiff < 0.22f) ||
                             (browPeakInner >= 0.38f && pMin >= 0.18f && pDiff < 0.20f)
                         val isSingleBrow = !isBothBrows &&
-                            pMax >= 0.27f &&
-                            pMin <= 0.16f &&
-                            pDiff >= 0.16f
+                            pMax >= 0.155f &&
+                            pDiff >= 0.080f &&
+                            pMin <= min(0.21f, pMax * 0.65f)
 
                         browEvalStartAt = 0L
                         if (isSingleBrow) {
                             browLatched = true
                             browBelowRestSince = 0L
-                            browCooldownUntil = now + 780L
+                            browCooldownUntil = now + 750L
                             val closingSend = (activeSheet == SheetState.SEND)
                             emit(
                                 if (closingSend) "1 EYEBROW · CLOSE SEND LIST" else "1 EYEBROW · OPEN SEND LIST",
@@ -670,20 +664,20 @@ class FaceGestureEngine(
                         } else if (isBothBrows && activeSheet == SheetState.NONE) {
                             browLatched = true
                             browBelowRestSince = 0L
-                            browCooldownUntil = now + 980L
-                            emit("2 EYEBROWS · 2X SPEED (0.6S)", "FACE", ReelsAction.TOGGLE_2X_SPEED, now)
+                            browCooldownUntil = now + 1200L
+                            emit("2 EYEBROWS · 2X SPEED (1.5S)", "FACE", ReelsAction.TOGGLE_2X_SPEED, now)
                             return
                         }
                     }
                 }
-            } else if (browEvalStartAt > 0L && maxSideLift < 0.18f && liftInner < 0.22f) {
+            } else if (browEvalStartAt > 0L && maxSideLift < 0.11f && liftInner < 0.18f) {
                 browEvalStartAt = 0L
             }
 
             if (browLatched) {
-                if (maxSideLift < 0.15f && liftInner < 0.18f) {
+                if (maxSideLift < 0.11f && liftInner < 0.16f) {
                     if (browBelowRestSince == 0L) browBelowRestSince = now
-                    else if (now - browBelowRestSince >= 170L) {
+                    else if (now - browBelowRestSince >= 160L) {
                         browLatched = false
                         browBelowRestSince = 0L
                     }
@@ -693,132 +687,61 @@ class FaceGestureEngine(
             }
         }
 
-        // E. BLINK & FAST DOUBLE-BLINK DETECTOR (with conservative Single-Blink Tiebreaker)
-        if (!blinkBlocked && !headMovingFast && now >= blinkCooldownUntil) {
-            val closeThresh = 0.45f
-            val openThresh = 0.34f
-            val dblWindow = getDoubleBlinkWindowMs()
+        // E. ULTRA-SENSITIVE BLINK SENSOR + 0.5s LONG BLINK:
+        //    - Catches subtle & rapid blinks via adaptive delta above resting open-eye baseline
+        //      OR frame-to-frame closing spike!
+        //    - Fires Single Blink the instant the eyelid begins reopening past peak closure (~65-95ms,
+        //      zero double-blink delay -> happens mid-blink while keeping Long Blink 100% separate!)
+        //    - If held closed >= 0.50s, fires Long Blink (Scroll UP) once and does NOT repeat or
+        //      fire a single blink when the eyes reopen!
+        if (!blinkBlocked && !headMovingFast) {
+            val deltaThresh = getBlinkDeltaThreshold() // default 0.11f (very sensitive!)
+            val closeThresh = min(0.24f, restingBlinkBaseline + deltaThresh)
+            val velocitySpikeClose = (frameBlinkRise >= 0.080f) && (sensBlinkComposite >= restingBlinkBaseline + deltaThresh * 0.72f)
+            val isClosingOrClosed = (sensBlinkComposite >= closeThresh) || velocitySpikeClose
 
-            // Track open-eye valley between Blink #1 and potential Blink #2
-            if (pendingSingleBlinkOpenAt > 0L && !eyesCurrentlyClosed) {
-                interBlinkValleyMin = min(interBlinkValleyMin, fastBlinkSig)
-            }
+            val reopenBaselineLevel = restingBlinkBaseline + deltaThresh * 0.50f
 
-            // Confirming a second blink peak so noisy twitches tie-break to single blink
-            if (secondBlinkConfirmActive) {
-                secondBlinkPeak = max(secondBlinkPeak, fastBlinkSig)
-                secondBlinkMinBothEyes = max(secondBlinkMinBothEyes, minBothEyes)
-
-                val clearSecondBlink = secondBlinkPeak >= 0.56f &&
-                    secondBlinkMinBothEyes >= 0.38f &&
-                    interBlinkValleyMin <= 0.30f &&
-                    (secondBlinkPeak - interBlinkValleyMin) >= 0.24f
-
-                if (clearSecondBlink) {
-                    secondBlinkConfirmActive = false
-                    pendingSingleBlinkOpenAt = 0L
-                    eyesCurrentlyClosed = true
-                    eyeClosedSince = -1L // consumed
-                    fireDoubleBlinkForContext(now, activeSheet)
-                    return
-                } else if (fastBlinkSig < openThresh || now - secondBlinkStartAt > 160L) {
-                    // TIEBREAKER: Serious doubt whether Blink #2 was real -> treat as SINGLE blink!
-                    secondBlinkConfirmActive = false
-                    pendingSingleBlinkOpenAt = 0L
-                    eyesCurrentlyClosed = false
-                    eyeClosedSince = 0L
-                    fireSingleBlinkForContext(now, activeSheet)
-                    return
-                }
-            } else if (!eyesCurrentlyClosed) {
-                if (fastBlinkSig >= closeThresh && minBothEyes >= 0.35f && maxSideLift < 0.48f) {
-                    if (pendingSingleBlinkOpenAt > 0L && now - pendingSingleBlinkOpenAt in 15L..(dblWindow + 40L)) {
-                        // Candidate Blink #2 started! Enter short confirmation check
-                        secondBlinkConfirmActive = true
-                        secondBlinkStartAt = now
-                        secondBlinkPeak = fastBlinkSig
-                        secondBlinkMinBothEyes = minBothEyes
-                        if (fastBlinkSig >= 0.58f && minBothEyes >= 0.39f && interBlinkValleyMin <= 0.28f) {
-                            secondBlinkConfirmActive = false
-                            pendingSingleBlinkOpenAt = 0L
-                            eyesCurrentlyClosed = true
-                            eyeClosedSince = -1L
-                            fireDoubleBlinkForContext(now, activeSheet)
-                            return
-                        }
-                    } else {
-                        eyesCurrentlyClosed = true
-                        eyeClosedSince = now
-                        curClosurePeak1 = fastBlinkSig
-                        curClosurePeak1At = now
-                        curClosureValleyMin = 1f
-                        curClosurePeak2 = 0f
-                        curClosurePeak2At = 0L
-                        curClosureMinBothEyes = minBothEyes
-                    }
+            if (!eyesClosedNow) {
+                if (isClosingOrClosed && now >= blinkCooldownUntil) {
+                    eyesClosedNow = true
+                    closedStartedAt = now
+                    closurePeakScore = sensBlinkComposite
+                    actionFiredThisClosure = false
                 }
             } else {
-                // Eyes currently in a closure episode: track M-curve valley for ultra-fast double blinks!
-                if (eyeClosedSince > 0L) {
-                    curClosureMinBothEyes = max(curClosureMinBothEyes, minBothEyes)
-                    if (curClosureValleyMin == 1f) {
-                        if (fastBlinkSig >= curClosurePeak1) {
-                            curClosurePeak1 = fastBlinkSig
-                            curClosurePeak1At = now
-                        } else if (curClosurePeak1 >= 0.56f && fastBlinkSig <= curClosurePeak1 - 0.16f) {
-                            curClosureValleyMin = fastBlinkSig
-                        }
-                    } else {
-                        if (fastBlinkSig < curClosureValleyMin && curClosurePeak2 == 0f) {
-                            curClosureValleyMin = fastBlinkSig
-                        } else if (fastBlinkSig > curClosureValleyMin + 0.16f) {
-                            if (fastBlinkSig > curClosurePeak2) {
-                                curClosurePeak2 = fastBlinkSig
-                                curClosurePeak2At = now
-                            }
-                        }
-                    }
+                closurePeakScore = max(closurePeakScore, sensBlinkComposite)
+                val heldMs = now - closedStartedAt
+                val longBlinkTargetMs = max(500L, getLongBlinkMs())
 
-                    // Check if an unmistakable fast M-curve double-blink just completed its second peak!
-                    val unambiguousFastDouble = curClosurePeak1 >= 0.58f &&
-                        curClosureValleyMin <= 0.42f &&
-                        (curClosurePeak1 - curClosureValleyMin) >= 0.24f &&
-                        curClosurePeak2 >= 0.58f &&
-                        (curClosurePeak2 - curClosureValleyMin) >= 0.24f &&
-                        curClosureMinBothEyes >= 0.38f &&
-                        (curClosurePeak2At - curClosurePeak1At) in 65L..360L
-
-                    if (unambiguousFastDouble) {
-                        eyeClosedSince = -1L // mark consumed
-                        pendingSingleBlinkOpenAt = 0L
-                        fireDoubleBlinkForContext(now, activeSheet)
-                        return
-                    }
+                // 1. Long Blink (>= 0.50s continuous eye closure -> Scroll UP once, no repeat!)
+                if (!actionFiredThisClosure && heldMs >= longBlinkTargetMs) {
+                    actionFiredThisClosure = true
+                    fireLongBlinkAction(now, activeSheet)
+                    return
                 }
 
-                // Reopened!
-                if (fastBlinkSig <= openThresh) {
-                    val closedDur = if (eyeClosedSince > 0L) now - eyeClosedSince else -1L
-                    val hadValidSingle = closedDur in 35L..450L && curClosurePeak1 >= 0.48f && curClosureMinBothEyes >= 0.36f
-                    eyesCurrentlyClosed = false
-                    eyeClosedSince = 0L
+                // 2. Eyelids starting to reopen before 0.50s -> Instant Single Blink (Scroll DOWN)!
+                //    Triggers on the early opening inflection (`sensBlinkComposite` drops 28% from peak
+                //    or back below reopenBaselineLevel) so there is ZERO post-blink delay!
+                val peakRise = max(0.05f, closurePeakScore - restingBlinkBaseline)
+                val earlyReopeningInflection = heldMs >= 16L &&
+                    (sensBlinkComposite <= reopenBaselineLevel ||
+                        sensBlinkComposite <= closurePeakScore - max(0.045f, peakRise * 0.34f))
 
-                    // Note: If there was a noisy/doubtful partial dip inside a single closure that failed
-                    // `unambiguousFastDouble`, our tiebreaker automatically treats it here as a SINGLE blink!
-                    if (hadValidSingle) {
-                        if (activeSheet == SheetState.SEND) {
-                            fireSingleBlinkForContext(now, activeSheet)
-                            return
-                        } else {
-                            pendingSingleBlinkOpenAt = now
-                            interBlinkValleyMin = fastBlinkSig
-                        }
+                if (earlyReopeningInflection) {
+                    val shouldFireSingle = !actionFiredThisClosure && heldMs < longBlinkTargetMs
+                    eyesClosedNow = false
+                    closedStartedAt = 0L
+                    closurePeakScore = 0f
+                    actionFiredThisClosure = false
+                    if (shouldFireSingle) {
+                        fireShortBlinkAction(now, activeSheet)
+                        return
                     }
                 }
             }
         }
-
-        checkPendingSingleBlinkTimeout(now, blinkBlocked, activeSheet)
     }
 
     private fun emit(label: String, source: String, action: ReelsAction, now: Long) {

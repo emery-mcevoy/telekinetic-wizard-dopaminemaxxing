@@ -76,7 +76,15 @@ class CameraGestureService : Service(), LifecycleOwner {
     @Volatile private var surfaceProvider: Preview.SurfaceProvider? = null
 
     private val handEngine = GestureEngine(
-        onPrewarmSaveCheck = { ReelsAccessibilityService.instance?.prefetchSaveSymbolState() },
+        getCurrentSheetState = {
+            ReelsAccessibilityService.instance?.currentSheetState ?: SheetState.NONE
+        },
+        onPrewarmSheetCheck = {
+            ReelsAccessibilityService.instance?.prefetchSheetStateVisually()
+        },
+        onPrewarmSaveCheck = {
+            ReelsAccessibilityService.instance?.prefetchSaveSymbolState()
+        },
         onReelsAction = { action, _ ->
             if (action != ReelsAction.NONE) {
                 ReelsAccessibilityService.instance?.executeAction(action)
@@ -85,13 +93,17 @@ class CameraGestureService : Service(), LifecycleOwner {
     )
 
     private val faceEngine = FaceGestureEngine(
-        getDoubleBlinkWindowMs = {
+        getLongBlinkMs = {
             getSharedPreferences(ReelsAccessibilityService.PREFS, Context.MODE_PRIVATE)
-                .getInt(ReelsAccessibilityService.KEY_DBL_BLINK_MS, 285).toLong()
+                .getInt(ReelsAccessibilityService.KEY_LONG_BLINK_MS, 500).toLong()
+        },
+        getBlinkDeltaThreshold = {
+            getSharedPreferences(ReelsAccessibilityService.PREFS, Context.MODE_PRIVATE)
+                .getInt(ReelsAccessibilityService.KEY_BLINK_DELTA, 11) / 100f
         },
         getLipBlockThreshold = {
             getSharedPreferences(ReelsAccessibilityService.PREFS, Context.MODE_PRIVATE)
-                .getInt(ReelsAccessibilityService.KEY_LIP_BLOCK, 48) / 100f
+                .getInt(ReelsAccessibilityService.KEY_LIP_BLOCK, 34) / 100f
         },
         getCurrentSheetState = {
             ReelsAccessibilityService.instance?.currentSheetState ?: SheetState.NONE
@@ -382,7 +394,7 @@ class CameraGestureService : Service(), LifecycleOwner {
         val modeLabel = if (currentMode == ControlMode.FACE) "Facial Controls" else "Hand Controls"
         return NotificationCompat.Builder(this, CHANNEL_ID)
             .setSmallIcon(android.R.drawable.ic_menu_camera)
-            .setContentTitle("Reels Gesture AI ($modeLabel)")
+            .setContentTitle("Reels Gesture AI v6 ($modeLabel)")
             .setContentText("Zero-UI stealth tracking active for Instagram Reels")
             .setOngoing(true)
             .setSilent(true)

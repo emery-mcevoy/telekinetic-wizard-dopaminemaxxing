@@ -206,7 +206,7 @@ class BoneTelemetryView(context: Context) : View(context) {
         textPaint.textSize = 11f * dp
         textPaint.color = Color.rgb(56, 189, 248)
         canvas.drawText(
-            "FACIAL CONTROLS HUD  [${frame.delegateName} ${frame.inferenceMs}ms]",
+            "FACIAL CONTROLS v6  [${frame.delegateName} ${frame.inferenceMs}ms]",
             x, y, textPaint
         )
 
@@ -224,8 +224,8 @@ class BoneTelemetryView(context: Context) : View(context) {
         textPaint.textSize = 9.8f * dp
         textPaint.color = Color.rgb(226, 232, 240)
         canvas.drawText(
-            "BLINK L/R: %.2f/%.2f   BROW L/R: %.2f/%.2f".format(
-                f.blinkLeft, f.blinkRight, f.browLeftLift, f.browRightLift
+            "BLINK L/R: %.2f/%.2f   CLOSED: %dms".format(
+                f.blinkLeft, f.blinkRight, f.longBlinkHeldMs
             ),
             x, y, textPaint
         )
@@ -234,15 +234,15 @@ class BoneTelemetryView(context: Context) : View(context) {
         val gazeState = if (f.lookLeftArmed) "ARMED (LOOK RIGHT->SAVE)" else "%+.2f".format(f.gazeX)
         textPaint.color = if (f.lookLeftArmed) Color.rgb(250, 204, 21) else Color.rgb(226, 232, 240)
         canvas.drawText(
-            "GAZE X: $gazeState   SMILE: %.2f (%dms)".format(f.smileScore, f.smileHoldMs),
+            "GAZE X: $gazeState   BROW L/R: %.2f/%.2f".format(f.browLeftLift, f.browRightLift),
             x, y, textPaint
         )
 
         y += 16f * dp
         textPaint.color = Color.rgb(226, 232, 240)
         canvas.drawText(
-            "HEAD YAW: %+.2f   PITCH: %+.2f   SHEET: %s".format(
-                f.headYaw, f.headPitch, f.sheetState.name
+            "SMILE: %.2f (%dms)   SHEET: %s".format(
+                f.smileScore, f.smileHoldMs, f.sheetState.name
             ),
             x, y, textPaint
         )
@@ -252,20 +252,20 @@ class BoneTelemetryView(context: Context) : View(context) {
         y += 20f * dp
         textPaint.textSize = 8.8f * dp
         textPaint.color = Color.rgb(148, 163, 184)
-        canvas.drawText("1x Blink: Down | 2x Blink: Up | Mouth Up: Guard", x, y, textPaint)
+        canvas.drawText("Blink: Down (Mid-Blink) | Long Blink 0.5s: Up", x, y, textPaint)
         y += 13f * dp
-        canvas.drawText("1 Brow: Send List (1x Blink Next, 1s Smile Send)", x, y, textPaint)
+        canvas.drawText("1 Brow: Send List (Blink Next, 1s Smile Send)", x, y, textPaint)
         y += 13f * dp
-        canvas.drawText("2 Brows: 2x Speed (0.6s) | Look L->R: Save/Unsave", x, y, textPaint)
+        canvas.drawText("2 Brows: 2x Speed (1.5s) | Look L->R: Save/Unsave", x, y, textPaint)
         y += 13f * dp
-        canvas.drawText("Nod: Like | Head Shake: Comments (0-Inertia Scroll)", x, y, textPaint)
+        canvas.drawText("Nod: Like | Shake: Comments | Mouth Up: Guard", x, y, textPaint)
     }
 
     private fun drawSingleHandTelemetry(canvas: Canvas, h: HandTelemetry, frame: TelemetryFrame) {
         val left = 10f * dp
         val top = 62f * dp
-        val boxW = minOf(width - 20f * dp, 345f * dp)
-        val boxH = if (compactTelemetry) 172f * dp else minOf(height - top - 14f * dp, 488f * dp)
+        val boxW = minOf(width - 20f * dp, 348f * dp)
+        val boxH = if (compactTelemetry) 188f * dp else minOf(height - top - 14f * dp, 504f * dp)
 
         rect.set(left, top, left + boxW, top + boxH)
         canvas.drawRoundRect(rect, 12f * dp, 12f * dp, panelPaint)
@@ -277,21 +277,26 @@ class BoneTelemetryView(context: Context) : View(context) {
         textPaint.textSize = 11f * dp
         textPaint.color = Color.rgb(56, 189, 248)
         canvas.drawText(
-            "SINGLE-HAND TELEMETRY  [${frame.delegateName} ${frame.inferenceMs}ms]",
+            "HAND TELEMETRY v6  [${frame.delegateName} ${frame.inferenceMs}ms]",
             x, y, textPaint
         )
 
         y += 18f * dp
-        textPaint.textSize = 11.5f * dp
+        textPaint.textSize = 11f * dp
         textPaint.color = Color.rgb(74, 222, 128)
         canvas.drawText(
             "GESTURE: ${h.categoryName} (${(h.categoryScore * 100f).toInt()}%)  |  ${h.handedness} (${(h.handednessScore * 100f).toInt()}%)",
             x, y, textPaint
         )
 
+        y += 15f * dp
+        textPaint.textSize = 9.8f * dp
+        textPaint.color = Color.rgb(250, 204, 21)
+        canvas.drawText("ACTIVE: ${h.activeHoldLabel}", x, y, textPaint)
+
         val w0 = h.normLandmarks[0]
-        y += 16f * dp
-        textPaint.textSize = 10f * dp
+        y += 15f * dp
+        textPaint.textSize = 9.8f * dp
         textPaint.color = Color.rgb(226, 232, 240)
         canvas.drawText(
             "WRIST: %.3f, %.3f, %+.3f   BBOX: %.2fx%.2f".format(w0.x, w0.y, w0.z, h.bboxW, h.bboxH),
@@ -329,7 +334,7 @@ class BoneTelemetryView(context: Context) : View(context) {
 
         y += 13f * dp
         textPaint.textSize = 8.8f * dp
-        val lineStep = 13.2f * dp
+        val lineStep = 13.0f * dp
         for (i in 0 until 21) {
             if (y > top + boxH - 6f * dp) break
             val n = h.normLandmarks[i]
